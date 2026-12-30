@@ -1,6 +1,8 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  Banknote,
+  BarChart3,
   BookmarkPlus,
   BookMarked,
   CalendarPlus,
@@ -44,6 +46,7 @@ interface ResultAndCitationPaneProps {
   onOpenSettings: () => void;
   onGetShareUrl: () => string;
   onSaveHistory: () => Promise<void>;
+  onRecordLedger: () => Promise<void>;
 }
 
 const CONCURRENT_BADGE_META: Record<
@@ -93,10 +96,12 @@ export function ResultAndCitationPane({
   onOpenSettings,
   onGetShareUrl,
   onSaveHistory,
+  onRecordLedger,
 }: ResultAndCitationPaneProps) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const [savedHistory, setSavedHistory] = useState(false);
+  const [savedLedger, setSavedLedger] = useState(false);
   const [checkedDocs, setCheckedDocs] = useState<Record<string, boolean>>({});
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
@@ -153,6 +158,12 @@ export function ResultAndCitationPane({
     await onSaveHistory();
     setSavedHistory(true);
     setTimeout(() => setSavedHistory(false), 1800);
+  };
+
+  const handleRecordLedgerClick = async () => {
+    await onRecordLedger();
+    setSavedLedger(true);
+    setTimeout(() => setSavedLedger(false), 1800);
   };
 
   const handleDownloadHwpx = async () => {
@@ -228,6 +239,23 @@ export function ResultAndCitationPane({
                 <>
                   <Share2 className="h-3 w-3 text-teal-700" />
                   <span>익명 공유 링크</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleRecordLedgerClick}
+              className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+            >
+              {savedLedger ? (
+                <>
+                  <Check className="h-3 w-3 text-teal-700" />
+                  <span>장부 기록됨</span>
+                </>
+              ) : (
+                <>
+                  <BarChart3 className="h-3 w-3 text-teal-700" />
+                  <span>복무 장부에 기록</span>
                 </>
               )}
             </button>
@@ -329,6 +357,30 @@ export function ResultAndCitationPane({
           </div>
         )}
 
+        {/* 연도 경계(12월~1월) 자동 분할 표 */}
+        {calcResult.yearSplitBreakdown && calcResult.yearSplitBreakdown.length >= 2 && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
+            <h3 className="text-xs font-bold text-amber-950">
+              연도 경계 자동 분할 내역 (나이스 연도별 분리 상신용)
+            </h3>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {calcResult.yearSplitBreakdown.map((seg, i) => (
+                <div
+                  key={seg.year}
+                  className="rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs"
+                >
+                  <div className="font-semibold text-slate-900 tabular-nums">
+                    {i + 1}건 · {seg.year}년 귀속 ({seg.appliedDays}일)
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                    {formatKoreanDate(seg.startDate)} ~ {formatKoreanDate(seg.endDate)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* 산정 공식 상세 */}
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3">
           <h3 className="text-xs font-semibold text-slate-700">
@@ -343,6 +395,42 @@ export function ResultAndCitationPane({
             ))}
           </ul>
         </div>
+
+        {/* 보수·수당 영향 참고 가이드 */}
+        {calcResult.payImpactGuide && (
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <Banknote className="h-3.5 w-3.5 text-teal-700" />
+                <span>보수·수당 영향 참고 가이드</span>
+              </h3>
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                  calcResult.payImpactGuide.payStatus === "전액 유급"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : calcResult.payImpactGuide.payStatus.includes("무급")
+                    ? "border-rose-200 bg-rose-50 text-rose-800"
+                    : "border-amber-200 bg-amber-50 text-amber-900"
+                }`}
+              >
+                {calcResult.payImpactGuide.payStatus}
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs text-slate-700">
+              <strong className="font-semibold">정액급식비·수당:</strong>{" "}
+              {calcResult.payImpactGuide.mealAllowanceImpact}
+            </p>
+            <p className="mt-0.5 text-xs text-slate-600">
+              <strong className="font-semibold">성과상여금 참고:</strong>{" "}
+              {calcResult.payImpactGuide.performanceBonusNote}
+            </p>
+            <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-500">
+              {calcResult.payImpactGuide.keyNotes.map((note, idx) => (
+                <li key={idx}>· {note}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </section>
 
       {/* Layer 2: Gemini 3.5 Flash-Lite 2단계 분리 파이프라인 */}

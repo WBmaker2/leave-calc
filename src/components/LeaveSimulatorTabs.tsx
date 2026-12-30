@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  Award,
   Baby,
   BriefcaseMedical,
   CalendarClock,
@@ -11,6 +12,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  UserCheck,
   Users,
 } from "lucide-react";
 import {
@@ -18,6 +20,7 @@ import {
   FAMILY_EVENT_RULES,
   INFERTILITY_METHOD_RULES,
   LEAVE_CATEGORY_META,
+  LONG_SERVICE_BRACKETS,
   MATERNITY_RULES,
   OFFICIAL_LEAVE_REASONS,
 } from "../constants/leaveRuleTables";
@@ -32,8 +35,10 @@ import type {
   LeaveCalcResult,
   LeaveCategory,
   LeaveSimulationInput,
+  LongServiceBracket,
   MaternityType,
   SpecialMaternalSubtype,
+  TeacherEmploymentType,
 } from "../types/leaveCalc";
 import { MiniCalendarTimeline } from "./MiniCalendarTimeline";
 
@@ -58,6 +63,7 @@ const CATEGORY_ICONS: Record<
   family_care: Users,
   special_maternal: HeartPulse,
   article41_training: GraduationCap,
+  long_service: Award,
 };
 
 export function LeaveSimulatorTabs({
@@ -139,6 +145,128 @@ export function LeaveSimulatorTabs({
 
   return (
     <div className="space-y-4">
+      {/* 교원 신분 전환 (정규 교원 / 기간제교사) */}
+      <section
+        aria-label="교원 신분 기준 선택"
+        className="rounded-xl border border-slate-200 bg-white px-4 py-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
+            <UserCheck className="h-3.5 w-3.5 text-teal-700" />
+            <span>교원 신분 기준</span>
+          </div>
+
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
+            {(
+              [
+                { id: "regular" as TeacherEmploymentType, label: "정규 교원" },
+                { id: "contract" as TeacherEmploymentType, label: "기간제교사(계약제)" },
+              ] as const
+            ).map((opt) => {
+              const active = input.employmentType === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() =>
+                    setInput((prev) => ({ ...prev, employmentType: opt.id }))
+                  }
+                  className={`rounded-md px-3 py-1 text-xs font-semibold transition-colors ${
+                    active
+                      ? "bg-teal-700 text-white"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {input.employmentType === "contract" && (
+          <div className="mt-3 grid grid-cols-1 gap-3 rounded-xl border border-teal-200 bg-teal-50/40 p-3 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="contract-months"
+                className="mb-1 block text-[11px] font-semibold text-slate-700"
+              >
+                계약 기간 (개월)
+              </label>
+              <input
+                id="contract-months"
+                type="number"
+                min={1}
+                max={12}
+                value={input.contractProfile.contractMonths}
+                onChange={(e) =>
+                  setInput((prev) => ({
+                    ...prev,
+                    contractProfile: {
+                      ...prev.contractProfile,
+                      contractMonths: Math.max(
+                        1,
+                        Math.min(12, Number(e.target.value) || 1)
+                      ),
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="contract-sick-limit"
+                className="mb-1 block text-[11px] font-semibold text-slate-700"
+              >
+                유급병가 한도(선택)
+              </label>
+              <input
+                id="contract-sick-limit"
+                type="number"
+                min={0}
+                max={60}
+                placeholder="자동(계약 비례)"
+                value={input.contractProfile.customPaidSickLimitDays ?? ""}
+                onChange={(e) =>
+                  setInput((prev) => ({
+                    ...prev,
+                    contractProfile: {
+                      ...prev.contractProfile,
+                      customPaidSickLimitDays: e.target.value
+                        ? Math.max(1, Number(e.target.value))
+                        : undefined,
+                    },
+                  }))
+                }
+                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs tabular-nums"
+              />
+            </div>
+
+            <div className="flex items-end pb-1">
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] font-medium text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={input.contractProfile.isContinuousOneYearOrMore}
+                  onChange={(e) =>
+                    setInput((prev) => ({
+                      ...prev,
+                      contractProfile: {
+                        ...prev.contractProfile,
+                        isContinuousOneYearOrMore: e.target.checked,
+                      },
+                    }))
+                  }
+                  className="accent-teal-700"
+                />
+                <span>1년 이상 계속근로 (연차 15일)</span>
+              </label>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* 빠른 현장 시나리오 프리셋 */}
       <section
         aria-label="자주 묻는 현장 시나리오 프리셋"
@@ -364,6 +492,62 @@ export function LeaveSimulatorTabs({
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
                 />
               </div>
+
+              {input.employmentType === "regular" && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="annual-carryover"
+                      className="mb-1.5 block text-xs font-semibold text-slate-700"
+                    >
+                      전년도 저축 연가 이월 (일)
+                    </label>
+                    <input
+                      id="annual-carryover"
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={input.annual.savedCarryoverDays ?? 0}
+                      onChange={(e) =>
+                        setInput((prev) => ({
+                          ...prev,
+                          annual: {
+                            ...prev.annual,
+                            savedCarryoverDays: Math.max(0, Number(e.target.value) || 0),
+                          },
+                        }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="annual-advance-borrow"
+                      className="mb-1.5 block text-xs font-semibold text-slate-700"
+                    >
+                      다음 연도 연가 당겨쓰기 (일)
+                    </label>
+                    <input
+                      id="annual-advance-borrow"
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={input.annual.advanceBorrowDays ?? 0}
+                      onChange={(e) =>
+                        setInput((prev) => ({
+                          ...prev,
+                          annual: {
+                            ...prev.annual,
+                            advanceBorrowDays: Math.max(0, Number(e.target.value) || 0),
+                          },
+                        }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:col-span-2">
                 <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
@@ -1694,6 +1878,127 @@ export function LeaveSimulatorTabs({
                   />
                   <span>국외 연수 (공무외 국외여행·연가 구분 및 공적 연수 증빙 체크)</span>
                 </label>
+              </div>
+            </fieldset>
+          )}
+
+          {/* 9. 장기재직휴가 */}
+          {input.category === "long_service" && (
+            <fieldset className="space-y-4">
+              <legend className="text-xs font-semibold text-slate-700">
+                재직연수 구간 선택 (2025.7 신설)
+              </legend>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {(Object.keys(LONG_SERVICE_BRACKETS) as LongServiceBracket[]).map(
+                  (key) => {
+                    const rule = LONG_SERVICE_BRACKETS[key];
+                    const active = input.longService.bracket === key;
+                    return (
+                      <label
+                        key={key}
+                        className={`flex cursor-pointer flex-col rounded-xl border p-3 transition-colors ${
+                          active
+                            ? "border-teal-600 bg-teal-50/70 text-teal-950"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 text-xs font-semibold">
+                          <input
+                            type="radio"
+                            name="longServiceBracket"
+                            value={key}
+                            checked={active}
+                            onChange={() =>
+                              setInput((prev) => ({
+                                ...prev,
+                                longService: { ...prev.longService, bracket: key },
+                              }))
+                            }
+                            className="accent-teal-700"
+                          />
+                          {rule.label}
+                        </span>
+                        <span className="mt-1 pl-5 text-[11px] text-slate-500">
+                          {rule.note}
+                        </span>
+                      </label>
+                    );
+                  }
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label
+                    htmlFor="ls-start"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    시작일
+                  </label>
+                  <input
+                    id="ls-start"
+                    type="date"
+                    value={input.longService.startDate}
+                    onChange={(e) =>
+                      setInput((prev) => ({
+                        ...prev,
+                        longService: { ...prev.longService, startDate: e.target.value },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="ls-days"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    금회 신청 일수 (일)
+                  </label>
+                  <input
+                    id="ls-days"
+                    type="number"
+                    min={1}
+                    max={7}
+                    value={input.longService.requestedDays}
+                    onChange={(e) =>
+                      setInput((prev) => ({
+                        ...prev,
+                        longService: {
+                          ...prev.longService,
+                          requestedDays: Math.max(1, Number(e.target.value) || 1),
+                        },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="ls-used"
+                    className="mb-1.5 block text-xs font-semibold text-slate-700"
+                  >
+                    구간 기사용 일수 (일)
+                  </label>
+                  <input
+                    id="ls-used"
+                    type="number"
+                    min={0}
+                    max={7}
+                    value={input.longService.usedDaysInBracket}
+                    onChange={(e) =>
+                      setInput((prev) => ({
+                        ...prev,
+                        longService: {
+                          ...prev.longService,
+                          usedDaysInBracket: Math.max(0, Number(e.target.value) || 0),
+                        },
+                      }))
+                    }
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums"
+                  />
+                </div>
               </div>
             </fieldset>
           )}

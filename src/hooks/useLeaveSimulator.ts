@@ -17,17 +17,25 @@ import {
 } from "../services/share/anonymousShareLink";
 import {
   clearAuditHistory,
+  deleteAnnualLedgerRecord,
   deleteAuditHistoryEntry,
+  loadAnnualLedger,
   loadAuditHistory,
   loadCustomRuleSettings,
   loadManualVault,
   loadSavedApiKey,
+  loadThemePreference,
+  replaceAnnualLedger,
+  saveAnnualLedgerRecord,
   saveApiKey,
   saveAuditHistoryEntry,
   saveCustomRuleSettings,
   saveManualVault,
+  saveThemePreference,
+  type ThemeMode,
 } from "../services/storage/leaveDb";
 import type {
+  AnnualLedgerRecord,
   AuditHistoryEntry,
   ClassCoverageEntry,
   CombinedAiAuditResult,
@@ -49,12 +57,19 @@ function getDefaultTodayIso(): string {
 export function createInitialSimulationInput(): LeaveSimulationInput {
   const today = getDefaultTodayIso();
   return {
+    employmentType: "regular",
+    contractProfile: {
+      contractMonths: 6,
+      isContinuousOneYearOrMore: false,
+    },
     category: "annual",
     annual: {
       serviceBracketId: "over_6y",
       leaveOfAbsenceMonths: 0,
       exemptAbsenceApplied: false,
       isSchoolVacation: false,
+      savedCarryoverDays: 0,
+      advanceBorrowDays: 0,
       usedDaysThisYear: 3,
       startDate: today,
       requestedDays: 3,
@@ -117,6 +132,12 @@ export function createInitialSimulationInput(): LeaveSimulationInput {
       trainingType: "self_research",
       isOverseas: false,
     },
+    longService: {
+      bracket: "over_20y",
+      usedDaysInBracket: 0,
+      startDate: today,
+      requestedDays: 5,
+    },
     customQuestion: "",
   };
 }
@@ -135,6 +156,7 @@ export const QUICK_SCENARIO_PRESETS: QuickScenarioPreset[] = [
     description: "6년 이상 · 휴직 5개월 복직 시 월할 연가",
     apply: (prev) => ({
       ...prev,
+      employmentType: "regular",
       category: "annual",
       annual: {
         ...prev.annual,
@@ -142,12 +164,35 @@ export const QUICK_SCENARIO_PRESETS: QuickScenarioPreset[] = [
         leaveOfAbsenceMonths: 5,
         exemptAbsenceApplied: false,
         isSchoolVacation: false,
+        savedCarryoverDays: 0,
+        advanceBorrowDays: 0,
         usedDaysThisYear: 0,
         startDate: "2026-09-01",
         requestedDays: 3,
       },
       customQuestion:
         "육아휴직 5개월 후 복직했을 때 연가 비례 산정 예외 규정이 있나요?",
+    }),
+  },
+  {
+    id: "year_boundary_annual",
+    label: "연도 경계(12/29~1/5) 연가 분할",
+    description: "12월 말~1월 초 연가 연도별 자동 분할 상신 안내",
+    apply: (prev) => ({
+      ...prev,
+      employmentType: "regular",
+      category: "annual",
+      annual: {
+        ...prev.annual,
+        serviceBracketId: "over_6y",
+        leaveOfAbsenceMonths: 0,
+        isSchoolVacation: true,
+        usedDaysThisYear: 10,
+        startDate: "2026-12-29",
+        requestedDays: 5,
+      },
+      customQuestion:
+        "12월 말부터 다음 해 1월 초까지 이어지는 연가는 나이스에서 연도별로 나누어 상신해야 하나요?",
     }),
   },
   {
@@ -219,6 +264,7 @@ export const QUICK_SCENARIO_PRESETS: QuickScenarioPreset[] = [
     description: "기사용 5일 + 2일 신청 시 진단서 기준 확인",
     apply: (prev) => ({
       ...prev,
+      employmentType: "regular",
       category: "sick_official",
       sickOfficial: {
         ...prev.sickOfficial,
@@ -252,21 +298,44 @@ export const QUICK_SCENARIO_PRESETS: QuickScenarioPreset[] = [
     }),
   },
   {
-    id: "article41_summer",
-    label: "방학 중 41조 연수 (5일)",
-    description: "교육공무원법 제41조 근무지 외 연수 계획·보고 점검",
+    id: "long_service_20y",
+    label: "장기재직휴가(20년↑ 7일)",
+    description: "2025.7 신설 장기재직 특별휴가 7일 중 5일 신청",
     apply: (prev) => ({
       ...prev,
-      category: "article41_training",
-      article41: {
-        startDate: "2026-07-27",
+      employmentType: "regular",
+      category: "long_service",
+      longService: {
+        bracket: "over_20y",
+        usedDaysInBracket: 0,
+        startDate: "2026-08-10",
         requestedDays: 5,
-        isVacationPeriod: true,
-        trainingType: "self_research",
-        isOverseas: false,
       },
       customQuestion:
-        "방학 중 교육공무원법 제41조 연수 신청 시 계획서와 결과보고서 제출 기준을 알려주세요.",
+        "장기재직휴가(20년 이상 7일)를 분할 사용할 수 있는지, 공휴일이 제외되는지 확인해 주세요.",
+    }),
+  },
+  {
+    id: "contract_teacher_6m",
+    label: "기간제교사(6개월) 연차·병가",
+    description: "계약 6개월 기간제교사 연차 6일·유급병가 30일 기준",
+    apply: (prev) => ({
+      ...prev,
+      employmentType: "contract",
+      contractProfile: {
+        contractMonths: 6,
+        isContinuousOneYearOrMore: false,
+      },
+      category: "annual",
+      annual: {
+        ...prev.annual,
+        usedDaysThisYear: 2,
+        startDate: "2026-06-08",
+        requestedDays: 2,
+        isSchoolVacation: false,
+      },
+      customQuestion:
+        "6개월 계약 기간제교사의 연차 일수와 유급병가 한도 기준을 확인해 주세요.",
     }),
   },
 ];
@@ -281,6 +350,7 @@ export function useLeaveSimulator() {
     return initial;
   });
 
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
   const [settings, setSettings] = useState<CustomRuleSettings>(
     DEFAULT_CUSTOM_RULE_SETTINGS
   );
@@ -288,6 +358,7 @@ export function useLeaveSimulator() {
   const [vault, setVault] = useState<ManualVaultRecord | null>(null);
   const [classCoverages, setClassCoverages] = useState<ClassCoverageEntry[]>([]);
   const [historyEntries, setHistoryEntries] = useState<AuditHistoryEntry[]>([]);
+  const [ledgerRecords, setLedgerRecords] = useState<AnnualLedgerRecord[]>([]);
 
   const [uploadProgress, setUploadProgress] = useState<UploadManualProgress | null>(
     null
@@ -301,8 +372,11 @@ export function useLeaveSimulator() {
   );
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  // 초기 로드 (API Key + IndexedDB Vault + 시도별 설정 + 검토 이력)
   useEffect(() => {
+    const initialTheme = loadThemePreference();
+    setThemeMode(initialTheme);
+    document.documentElement.dataset.theme = initialTheme;
+
     setApiKeyState(loadSavedApiKey());
     void loadManualVault().then((record) => {
       if (record) setVault(record);
@@ -313,9 +387,20 @@ export function useLeaveSimulator() {
     void loadAuditHistory().then((items) => {
       setHistoryEntries(items);
     });
+    void loadAnnualLedger().then((items) => {
+      setLedgerRecords(items);
+    });
   }, []);
 
-  // Layer 1: 100% 로컬 결정론적 즉시 계산
+  const toggleTheme = useCallback(() => {
+    setThemeMode((prev) => {
+      const next: ThemeMode = prev === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      saveThemePreference(next);
+      return next;
+    });
+  }, []);
+
   const calcResult = useMemo(
     () => runLeaveSimulation(input, settings),
     [input, settings]
@@ -324,12 +409,14 @@ export function useLeaveSimulator() {
   const currentSnapshotKey = useMemo(
     () =>
       JSON.stringify({
+        emp: input.employmentType,
         cat: input.category,
         summary: calcResult.anonymousScenarioSummary,
         q: input.customQuestion ?? "",
         region: settings.regionName,
       }),
     [
+      input.employmentType,
       input.category,
       calcResult.anonymousScenarioSummary,
       input.customQuestion,
@@ -401,9 +488,7 @@ export function useLeaveSimulator() {
     setUploadError(null);
     try {
       if (apiKey && vault?.storeName) {
-        await deleteManualStore(apiKey, vault.storeName).catch(() => {
-          // ignore remote deletion failure
-        });
+        await deleteManualStore(apiKey, vault.storeName).catch(() => {});
       }
       setVault(null);
       await saveManualVault(null);
@@ -479,6 +564,7 @@ export function useLeaveSimulator() {
       setAuditResult(entry.aiAudit);
       setAuditSnapshotKey(
         JSON.stringify({
+          emp: entry.input.employmentType,
           cat: entry.input.category,
           summary: entry.calcResult.anonymousScenarioSummary,
           q: entry.input.customQuestion ?? "",
@@ -500,10 +586,41 @@ export function useLeaveSimulator() {
     setHistoryEntries([]);
   }, []);
 
+  const handleRecordToLedger = useCallback(async () => {
+    const record: AnnualLedgerRecord = {
+      id: `led-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      year: Number(calcResult.startDate.slice(0, 4)),
+      category: calcResult.category,
+      categoryLabel: calcResult.categoryLabel,
+      subtypeLabel: calcResult.subtypeLabel,
+      startDate: calcResult.startDate,
+      endDate: calcResult.endDate,
+      appliedDays: calcResult.appliedDays,
+      paidDays: calcResult.paidFamilyCareDays,
+      unpaidDays: calcResult.unpaidFamilyCareDays,
+      note: calcResult.holidayRuleLabel,
+      recordedAt: new Date().toISOString(),
+    };
+    const next = await saveAnnualLedgerRecord(record);
+    setLedgerRecords(next);
+  }, [calcResult]);
+
+  const handleDeleteLedgerRecord = useCallback(async (id: string) => {
+    const next = await deleteAnnualLedgerRecord(id);
+    setLedgerRecords(next);
+  }, []);
+
+  const handleReplaceLedger = useCallback(async (records: AnnualLedgerRecord[]) => {
+    const next = await replaceAnnualLedger(records);
+    setLedgerRecords(next);
+  }, []);
+
   return {
     input,
     setInput,
     setCategory,
+    themeMode,
+    toggleTheme,
     settings,
     updateSettings,
     apiKey,
@@ -518,6 +635,10 @@ export function useLeaveSimulator() {
     handleLoadFromHistory,
     handleDeleteHistory,
     handleClearHistory,
+    ledgerRecords,
+    handleRecordToLedger,
+    handleDeleteLedgerRecord,
+    handleReplaceLedger,
     uploadProgress,
     uploadError,
     handleUploadManualPdf,

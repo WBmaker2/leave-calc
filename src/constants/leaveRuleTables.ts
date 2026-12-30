@@ -3,6 +3,7 @@ import type {
   FamilyEventCode,
   InfertilityMethod,
   LeaveCategory,
+  LongServiceBracket,
   MaternityType,
 } from "../types/leaveCalc";
 
@@ -269,6 +270,22 @@ export function getMiscarriageDaysByWeeks(weeks: number): {
   return { days: 90, bracketLabel: "임신 28주 이상 (90일)" };
 }
 
+export const LONG_SERVICE_BRACKETS: Record<
+  LongServiceBracket,
+  { label: string; totalDays: number; note: string }
+> = {
+  "10y_to_20y": {
+    label: "재직 10년 이상 20년 미만 (5일)",
+    totalDays: 5,
+    note: "2025.7 국가공무원 복무규정 신설 · 해당 구간 내 5일 (토·공휴일 제외)",
+  },
+  over_20y: {
+    label: "재직 20년 이상 (7일)",
+    totalDays: 7,
+    note: "2025.7 국가공무원 복무규정 신설 · 20년 이상 구간 7일 (토·공휴일 제외)",
+  },
+};
+
 export const OFFICIAL_LEAVE_REASONS = [
   "국가건강검진 수검",
   "예비군·민방위 훈련 소집",
@@ -340,5 +357,12 @@ export const LEAVE_CATEGORY_META: Array<{
     label: "교육공무원법 제41조 연수",
     holidayRuleBadge: "방학·휴업일 대상",
     summary: "근무지 외 자율·기관연수 휴업일 적합성 및 계획·결과보고서 안내",
+  },
+  {
+    id: "long_service",
+    shortLabel: "장기재직",
+    label: "장기재직휴가 (10년↑ 5일 · 20년↑ 7일)",
+    holidayRuleBadge: "토·공휴일 제외",
+    summary: "2025.7 신설 장기재직 특별휴가 재직구간별 잔여일수 및 종료일 산정",
   },
 ];

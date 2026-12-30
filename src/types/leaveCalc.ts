@@ -1,3 +1,5 @@
+export type TeacherEmploymentType = "regular" | "contract";
+
 export type LeaveCategory =
   | "annual"
   | "family_event"
@@ -6,7 +8,8 @@ export type LeaveCategory =
   | "sick_official"
   | "family_care"
   | "special_maternal"
-  | "article41_training";
+  | "article41_training"
+  | "long_service";
 
 export type FamilyEventCode =
   | "self_marriage"
@@ -34,6 +37,8 @@ export type InfertilityMethod =
   | "ivf_fresh"
   | "ivf_frozen";
 
+export type LongServiceBracket = "10y_to_20y" | "over_20y";
+
 export type ManualDocumentScope = "moe" | "regional" | "school";
 
 export interface CustomRuleSettings {
@@ -45,10 +50,21 @@ export interface CustomRuleSettings {
   sickCertificateThresholdDays: number;
   /** 병가 공휴일 산입 연속 일수 기준 (기본 30일 이상) */
   sickHolidayIncludeThresholdDays: number;
+  /** 기간제교사 1년 계약 기본 연차 일수 (근로기준법/시도 지침 기본 15일, 커스텀 가능) */
+  contractFullYearAnnualDays?: number;
   /** 추가 학교 휴업일/개교기념일 (YYYY-MM-DD 배열) */
   extraHolidays: string[];
   /** 추가 휴업일 메모(date -> label) */
   extraHolidayLabels?: Record<string, string>;
+}
+
+export interface ContractTeacherProfile {
+  /** 계약 개월 수 (1~12) */
+  contractMonths: number;
+  /** 1년 이상 계속근로(재계약 포함) 여부 */
+  isContinuousOneYearOrMore: boolean;
+  /** 시도 지침 유급병가 한도 커스텀 (미지정 시 계약개월 기반 자동 산출) */
+  customPaidSickLimitDays?: number;
 }
 
 export interface AnnualLeaveInput {
@@ -60,6 +76,10 @@ export interface AnnualLeaveInput {
   exemptAbsenceApplied?: boolean;
   /** 방학(휴업일) 중 연가 여부 (교원 수업일 연가 사유 안내용) */
   isSchoolVacation?: boolean;
+  /** 전년도 저축 연가 이월 일수 */
+  savedCarryoverDays?: number;
+  /** 다음 연도 연가 당겨쓰기 검토 일수 */
+  advanceBorrowDays?: number;
   /** 기사용 연가 일수 */
   usedDaysThisYear: number;
   /** 신청 시작일 (YYYY-MM-DD) */
@@ -167,7 +187,21 @@ export interface Article41TrainingInput {
   isOverseas: boolean;
 }
 
+export interface LongServiceInput {
+  /** 재직연수 구간 (10년 이상 20년 미만 5일 / 20년 이상 7일) */
+  bracket: LongServiceBracket;
+  /** 해당 구간에서 기사용한 장기재직휴가 일수 */
+  usedDaysInBracket: number;
+  /** 시작일 */
+  startDate: string;
+  /** 금회 신청 일수 */
+  requestedDays: number;
+}
+
 export interface LeaveSimulationInput {
+  /** 교원 신분: 정규 교원 / 기간제교사(계약제) */
+  employmentType: TeacherEmploymentType;
+  contractProfile: ContractTeacherProfile;
   category: LeaveCategory;
   annual: AnnualLeaveInput;
   familyEvent: FamilyEventInput;
@@ -177,6 +211,7 @@ export interface LeaveSimulationInput {
   familyCare: FamilyCareInput;
   specialMaternal: SpecialMaternalInput;
   article41: Article41TrainingInput;
+  longService: LongServiceInput;
   /** 사용자 추가 질의 (익명 상황만 입력) */
   customQuestion?: string;
 }
@@ -184,10 +219,24 @@ export interface LeaveSimulationInput {
 export interface ClassCoverageEntry {
   id: string;
   date: string;
-  period: string; // 예: "2교시"
-  classCode: string; // 익명 코드 예: "3-2 국어"
+  period: string;
+  classCode: string;
   method: "self_makeup" | "colleague_swap" | "substitute_teacher" | "self_study";
-  planNote: string; // 익명 계획 예: "4/15 5교시 보강 예정"
+  planNote: string;
+}
+
+export interface YearSplitSegment {
+  year: number;
+  startDate: string;
+  endDate: string;
+  appliedDays: number;
+}
+
+export interface PayImpactGuide {
+  payStatus: "전액 유급" | "부분 유급/혼합" | "무급(일할 감액)" | "기관별·지침 확인";
+  mealAllowanceImpact: string;
+  performanceBonusNote: string;
+  keyNotes: string[];
 }
 
 export type CalendarDayKind =
@@ -200,7 +249,7 @@ export type CalendarDayKind =
   | "return_date";
 
 export interface CalendarMarkedDay {
-  date: string; // YYYY-MM-DD
+  date: string;
   kind: CalendarDayKind;
   label?: string;
 }
@@ -220,50 +269,37 @@ export interface CalcMetric {
 
 export interface LeaveCalcResult {
   category: LeaveCategory;
+  employmentType?: TeacherEmploymentType;
   categoryLabel: string;
   subtypeLabel: string;
   startDate: string;
   endDate: string;
   returnToWorkDate: string;
-  /** 법정 부여 또는 적용 일수 */
   appliedDays: number;
-  /** 달력상 총 경과 일수 */
   calendarSpanDays: number;
-  /** 토·공휴일 포함 여부 설명 */
   holidayRuleMode: "excluded" | "included" | "conditional_included";
   holidayRuleLabel: string;
-  /** 기간 중 건너뛴 또는 포함된 공휴일·주말 요약 */
   holidaysInRange: Array<{ date: string; name: string; counted: boolean }>;
   weekendDaysCount: number;
-  /** 핵심 수치 카드용 */
   metrics: CalcMetric[];
-  /** 산정 공식/근거 단계 */
   formulaBreakdown: string[];
-  /** 주의·필수 알림 (진단서 필수, 출산 후 45일 미달 등) */
   warnings: CalcWarning[];
-  /** 기본 필수 증빙 체크리스트 */
   requiredDocuments: string[];
-  /** 오프라인 즉시 복사 가능한 나이스 상신 사유 2종 */
   offlineNeisDrafts: Array<{ label: string; text: string }>;
-  /** 미니 달력 렌더링용 마킹 데이터 */
   markedDays: CalendarMarkedDay[];
-  /** AI 파이프라인 전달용 Zero-PII 익명 요약 */
   anonymousScenarioSummary: string;
-  /** 진단서 필수 여부 (병가 특화) */
+  /** 연도 경계(12월~1월) 자동 분할 결과 */
+  yearSplitBreakdown?: YearSplitSegment[];
+  /** 보수·수당 영향 참고 가이드 */
+  payImpactGuide?: PayImpactGuide;
   requiresMedicalCertificate?: boolean;
-  /** 출산 후 확보일수 (출산휴가 특화) */
   postDeliveryDays?: number;
-  /** 비례 산정 부여 연가 (연가 특화) */
   entitledAnnualDays?: number;
-  /** 잔여 연가 (연가 특화) */
   remainingAnnualDays?: number;
-  /** 유급 가족돌봄 적용일 (가족돌봄 특화) */
   paidFamilyCareDays?: number;
-  /** 무급 가족돌봄 적용일 (가족돌봄 특화) */
   unpaidFamilyCareDays?: number;
 }
 
-/** Gemini File Search Store 메타데이터 (다중 문서 스코프 지원) */
 export interface ManualVaultFileItem {
   id: string;
   fileName: string;
@@ -274,14 +310,13 @@ export interface ManualVaultFileItem {
 }
 
 export interface ManualVaultRecord {
-  storeName: string; // e.g., fileSearchStores/xxx
+  storeName: string;
   displayName: string;
   regionTag: string;
   files: ManualVaultFileItem[];
   updatedAt: string;
 }
 
-/** Stage 1 (file_search 단독) 응답 구조 */
 export interface ManualCitationExcerpt {
   articleOrPage: string;
   heading: string;
@@ -309,7 +344,6 @@ export interface Stage1ManualResult {
   rawText?: string;
 }
 
-/** Stage 2 (code_execution 단독) 응답 구조 */
 export interface Stage2AuditResult {
   verificationStatus: "matched" | "needs_review" | "adjusted";
   crossCheckSummary: string;
@@ -335,7 +369,6 @@ export interface CombinedAiAuditResult {
   modelUsed: string;
 }
 
-/** IndexedDB 검토 이력 스냅샷 (익명, 최대 30건 보관) */
 export interface AuditHistoryEntry {
   id: string;
   savedAt: string;
@@ -344,4 +377,29 @@ export interface AuditHistoryEntry {
   calcResult: LeaveCalcResult;
   aiAudit?: CombinedAiAuditResult | null;
   classCoverages?: ClassCoverageEntry[];
+}
+
+/** 연간 개인 복무 장부 항목 (Zero-PII 로컬 누적) */
+export interface AnnualLedgerRecord {
+  id: string;
+  year: number;
+  category: LeaveCategory;
+  categoryLabel: string;
+  subtypeLabel: string;
+  startDate: string;
+  endDate: string;
+  appliedDays: number;
+  paidDays?: number;
+  unpaidDays?: number;
+  note?: string;
+  recordedAt: string;
+}
+
+/** 복무요령 PDF 다중 턴 Q&A 메시지 */
+export interface ManualQaMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  citations?: FileSearchAnnotationCitation[];
+  createdAt: string;
 }

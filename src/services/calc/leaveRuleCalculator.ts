@@ -1,10 +1,16 @@
-import { getHolidayName } from "../../constants/koreanHolidays";
+import {
+  getHolidayName,
+  isHolidayYearSupported,
+  SUPPORTED_HOLIDAY_YEAR_MAX,
+  SUPPORTED_HOLIDAY_YEAR_MIN,
+} from "../../constants/koreanHolidays";
 import {
   ANNUAL_LEAVE_SERVICE_BRACKETS,
   DEFAULT_CUSTOM_RULE_SETTINGS,
   FAMILY_EVENT_RULES,
   getMiscarriageDaysByWeeks,
   INFERTILITY_METHOD_RULES,
+  LONG_SERVICE_BRACKETS,
   MATERNITY_RULES,
 } from "../../constants/leaveRuleTables";
 import type {
@@ -14,15 +20,21 @@ import type {
   CalcWarning,
   CalendarMarkedDay,
   ChildcareMaternalTimeInput,
+  ContractTeacherProfile,
   CustomRuleSettings,
   FamilyCareInput,
   FamilyEventInput,
   LeaveCalcResult,
   LeaveSimulationInput,
+  LongServiceInput,
   MaternityLeaveInput,
   SickOfficialInput,
   SpecialMaternalInput,
+  TeacherEmploymentType,
+  YearSplitSegment,
 } from "../../types/leaveCalc";
+import { calculateContractTeacherEntitlement } from "./contractTeacherRules";
+import { buildPayImpactGuide } from "./payImpactAdvisor";
 
 const DAY_NAMES_KO = ["일", "월", "화", "수", "목", "금", "토"] as const;
 
@@ -219,8 +231,11 @@ export function computeCalendarDaysSpan(
  */
 export function calculateAnnualLeave(
   input: AnnualLeaveInput,
-  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS,
+  employmentType: TeacherEmploymentType = "regular",
+  contractProfile?: ContractTeacherProfile
 ): LeaveCalcResult {
+  const isContract = employmentType === "contract";
   const bracket =
     ANNUAL_LEAVE_SERVICE_BRACKETS.find((b) => b.id === input.serviceBracketId) ??
     ANNUAL_LEAVE_SERVICE_BRACKETS[ANNUAL_LEAVE_SERVICE_BRACKETS.length - 1];
@@ -229,8 +244,27 @@ export function calculateAnnualLeave(
   const exemptApplied = !!input.exemptAbsenceApplied && clampedAbsenceMonths > 0;
   const effectiveAbsenceMonths = exemptApplied ? 0 : clampedAbsenceMonths;
   const activeMonths = 12 - effectiveAbsenceMonths;
-  const rawProRated = (activeMonths / 12) * bracket.baseDays;
-  const entitledDays = Math.round(rawProRated);
+
+  let baseEntitledDays: number;
+  let entitlementExplanation: string;
+
+  if (isContract && contractProfile) {
+    const contractInfo = calculateContractTeacherEntitlement(contractProfile, settings);
+    baseEntitledDays = contractInfo.annualDays;
+    entitlementExplanation = contractInfo.annualFormulaText;
+  } else {
+    const rawProRated = (activeMonths / 12) * bracket.baseDays;
+    baseEntitledDays = Math.round(rawProRated);
+    entitlementExplanation = exemptApplied
+      ? `법령상 산입 특례 적용: 휴직 ${clampedAbsenceMonths}개월 차감 면제 → ${baseEntitledDays}일`
+      : clampedAbsenceMonths > 0
+      ? `월할 비례 계산: (12 - ${clampedAbsenceMonths}) ÷ 12 × ${bracket.baseDays} = ${rawProRated.toFixed(2)}일 → 반올림 ${baseEntitledDays}일`
+      : `휴직·미근무 기간 없음: 기본 연가 ${baseEntitledDays}일 전액 부여`;
+  }
+
+  const savedCarryover = isContract ? 0 : Math.max(0, input.savedCarryoverDays ?? 0);
+  const advanceBorrow = isContract ? 0 : Math.max(0, input.advanceBorrowDays ?? 0);
+  const entitledDays = baseEntitledDays + savedCarryover + advanceBorrow;
   const usedDays = Math.max(0, input.usedDaysThisYear);
   const requestedDays = Math.max(1, input.requestedDays);
   const remainingBefore = Math.max(0, entitledDays - usedDays);
@@ -248,20 +282,38 @@ export function calculateAnnualLeave(
     warnings.push({
       level: "critical",
       title: `당해 연도 잔여 연가 ${Math.abs(remainingAfter)}일 초과`,
-      detail: `부여 연가(${entitledDays}일)에서 기사용(${usedDays}일)을 제외한 잔여 연가는 ${remainingBefore}일입니다. 초과분은 연가 당겨쓰기 가능 여부 또는 복무 조정 방안을 교감·복무담당자와 확인하세요.`,
+      detail: `사용 가능 연가(${entitledDays}일)에서 기사용(${usedDays}일)을 제외한 잔여 연가는 ${remainingBefore}일입니다. ${
+        isContract
+          ? "기간제교사는 계약기간 내 연차 한도를 초과할 수 없으므로 행정실·교무실과 확인하세요."
+          : "초과분은 다음 연도 연가 당겨쓰기 가능 여부 또는 복무 조정 방안을 교감·복무담당자와 확인하세요."
+      }`,
     });
   }
-  if (exemptApplied) {
+  if (isContract) {
+    warnings.push({
+      level: "info",
+      title: `기간제교사(계약제 교원) 연차 기준 적용 (${baseEntitledDays}일)`,
+      detail: `${entitlementExplanation}. 기간제교사 연차·미사용 수당은 소속 시도교육청 「계약제교원 운영 지침」에 따라 세부 차이가 있을 수 있습니다.`,
+    });
+  } else if (exemptApplied) {
     warnings.push({
       level: "info",
       title: "법령상 직무 종사 기간 산입 특례 적용 (비례 차감 면제)",
-      detail: `출산전후휴가·공무상질병휴직·법령상 육아휴직 산입 특례 해당 시 휴직 ${clampedAbsenceMonths}개월을 미근무 기간에서 제외하여 기본 연가 ${bracket.baseDays}일 전액이 산정됩니다. 해당 특례 충족 여부는 나이스 복무담당자와 최종 확인하세요.`,
+      detail: `출산전후휴가·공무상질병휴직·법령상 육아휴직 산입 특례 해당 시 휴직 ${clampedAbsenceMonths}개월을 미근무 기간에서 제외하여 기본 연가 ${bracket.baseDays}일 전액이 산정됩니다.`,
     });
   } else if (clampedAbsenceMonths > 0) {
     warnings.push({
       level: "info",
       title: "휴직·복직 비례 연가 산정 적용",
-      detail: `사실상 직무에 종사하지 않은 기간(${clampedAbsenceMonths}개월)을 제외한 ${activeMonths}개월 기준 월할 계산(${rawProRated.toFixed(2)}일 → 소수 첫째 자리 반올림 ${entitledDays}일)이 적용되었습니다.`,
+      detail: `${entitlementExplanation}.`,
+    });
+  }
+  if (savedCarryover > 0 || advanceBorrow > 0) {
+    warnings.push({
+      level: "info",
+      title: `저축 연가 이월(+${savedCarryover}일) · 당겨쓰기(+${advanceBorrow}일) 반영`,
+      detail:
+        "전년도 미사용 저축 연가(최대 10년 이월) 또는 다음 연도 연가 당겨쓰기 가능 일수는 나이스 개인 연가 현황에서 최종 확인하세요.",
     });
   }
   if (!input.isSchoolVacation) {
@@ -282,10 +334,14 @@ export function calculateAnnualLeave(
 
   const metrics: CalcMetric[] = [
     {
-      label: "올해 부여 연가",
+      label: isContract ? "계약기간 부여 연차" : "올해 사용가능 연가",
       value: `${entitledDays}일`,
       emphasis: "primary",
-      hint: exemptApplied
+      hint: isContract
+        ? `계약 ${contractProfile?.contractMonths ?? 12}개월 기준`
+        : savedCarryover > 0 || advanceBorrow > 0
+        ? `기본 ${baseEntitledDays} + 저축 ${savedCarryover} + 당겨쓰기 ${advanceBorrow}`
+        : exemptApplied
         ? `특례 적용 (기본 ${bracket.baseDays}일 전액)`
         : `기본 ${bracket.baseDays}일 × (${activeMonths}/12)`,
     },
@@ -304,20 +360,26 @@ export function calculateAnnualLeave(
   ];
 
   const formulaBreakdown = [
-    `재직기간 기준(${bracket.label}): 기본 연가 ${bracket.baseDays}일`,
-    exemptApplied
-      ? `법령상 산입 특례 적용: 휴직 ${clampedAbsenceMonths}개월 차감 면제 → ${entitledDays}일`
-      : clampedAbsenceMonths > 0
-      ? `월할 비례 계산: (12 - ${clampedAbsenceMonths}) ÷ 12 × ${bracket.baseDays} = ${rawProRated.toFixed(2)}일 → 반올림 ${entitledDays}일`
-      : `휴직·미근무 기간 없음: 기본 연가 ${entitledDays}일 전액 부여`,
+    isContract
+      ? `신분 구분: 기간제교사(계약제) — ${entitlementExplanation}`
+      : `재직기간 기준(${bracket.label}): 기본 연가 ${bracket.baseDays}일`,
+    ...(!isContract ? [entitlementExplanation] : []),
+    ...(savedCarryover > 0 || advanceBorrow > 0
+      ? [
+          `가산 연가: 전년도 저축 이월 ${savedCarryover}일 + 다음 연도 당겨쓰기 ${advanceBorrow}일 → 총 ${entitledDays}일`,
+        ]
+      : []),
     `잔여 연가 산정: ${entitledDays}일 - 기사용 ${usedDays}일 - 신청 ${requestedDays}일 = ${remainingAfter}일`,
     `기간 산정(${input.isSchoolVacation ? "방학/휴업일" : "수업일"} · 주말·공휴일 제외): ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)} (${requestedDays}근무일, 제외 휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일)`,
   ];
 
   return {
     category: "annual",
-    categoryLabel: "연가 & 복직 비례 연가",
-    subtypeLabel: exemptApplied
+    employmentType,
+    categoryLabel: isContract ? "연가 (기간제교사 연차)" : "연가 & 복직 비례 연가",
+    subtypeLabel: isContract
+      ? `기간제교사 (${contractProfile?.contractMonths ?? 12}개월 계약)`
+      : exemptApplied
       ? `${bracket.label} · 휴직 산입 특례`
       : clampedAbsenceMonths > 0
       ? `${bracket.label} · 휴직 ${clampedAbsenceMonths}개월 비례`
@@ -353,7 +415,7 @@ export function calculateAnnualLeave(
       },
     ],
     markedDays: span.markedDays,
-    anonymousScenarioSummary: `복무유형: 연가(재직기간 ${bracket.label}, 휴직 ${clampedAbsenceMonths}개월, 산입특례:${exemptApplied ? "적용" : "미적용"}, ${input.isSchoolVacation ? "방학중" : "수업일중"}, 부여 ${entitledDays}일, 기사용 ${usedDays}일, 시작일 ${input.startDate}, 신청 ${requestedDays}일, 종료일 ${span.endDate})`,
+    anonymousScenarioSummary: `신분:${isContract ? "기간제교사" : "정규교원"} | 복무유형: 연가(${isContract ? `계약 ${contractProfile?.contractMonths ?? 12}개월` : `재직기간 ${bracket.label}, 휴직 ${clampedAbsenceMonths}개월, 산입특례:${exemptApplied ? "적용" : "미적용"}`}, 저축이월 ${savedCarryover}일, 당겨쓰기 ${advanceBorrow}일, ${input.isSchoolVacation ? "방학중" : "수업일중"}, 사용가능 ${entitledDays}일, 기사용 ${usedDays}일, 시작일 ${input.startDate}, 신청 ${requestedDays}일, 종료일 ${span.endDate})`,
     entitledAnnualDays: entitledDays,
     remainingAnnualDays: remainingAfter,
   };
@@ -906,8 +968,11 @@ export function calculateChildcareMaternalTime(
  */
 export function calculateSickOrOfficialLeave(
   input: SickOfficialInput,
-  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS,
+  employmentType: TeacherEmploymentType = "regular",
+  contractProfile?: ContractTeacherProfile
 ): LeaveCalcResult {
+  const isContract = employmentType === "contract";
   const requestedDays = Math.max(1, input.requestedDays);
   const isOfficialLeave = input.subtype === "official_leave";
   const isOfficialSick = input.subtype === "official_sick";
@@ -933,7 +998,17 @@ export function calculateSickOrOfficialLeave(
 
   const usedSickDays = Math.max(0, input.usedSickDaysThisYear);
   const cumulativeSickDays = isGeneralSick ? usedSickDays + requestedDays : requestedDays;
-  const annualLimit = isOfficialSick ? 180 : isGeneralSick ? 60 : null;
+  const contractInfo =
+    isContract && contractProfile
+      ? calculateContractTeacherEntitlement(contractProfile, settings)
+      : null;
+  const annualLimit = isOfficialSick
+    ? 180
+    : isGeneralSick
+    ? contractInfo
+      ? contractInfo.paidSickLimitDays
+      : 60
+    : null;
   const requiresMedicalCertificate =
     isGeneralSick && cumulativeSickDays > settings.sickCertificateThresholdDays;
 
@@ -953,6 +1028,14 @@ export function calculateSickOrOfficialLeave(
     });
   }
 
+  if (isContract && isGeneralSick && contractInfo) {
+    warnings.push({
+      level: "info",
+      title: `기간제교사 유급병가 기준 적용 (${contractInfo.paidSickLimitDays}일 한도)`,
+      detail: `${contractInfo.sickRuleText}. 한도 초과 시 무급병가로 전환될 수 있으니 행정실·교무실과 확인하세요.`,
+    });
+  }
+
   if (includeHolidaysForSick) {
     warnings.push({
       level: "warning",
@@ -964,13 +1047,19 @@ export function calculateSickOrOfficialLeave(
   if (annualLimit !== null && cumulativeSickDays > annualLimit) {
     warnings.push({
       level: "critical",
-      title: `연간 법정 한도(${annualLimit}일) 초과`,
-      detail: `누계 ${cumulativeSickDays}일이 연간 한도(${annualLimit}일)를 초과합니다. 잔여 연가 활용 또는 질병휴직 전환 여부를 교감·인사담당자와 협의하세요.`,
+      title: `${isContract ? "계약기간 유급병가" : "연간 법정"} 한도(${annualLimit}일) 초과`,
+      detail: `누계 ${cumulativeSickDays}일이 한도(${annualLimit}일)를 초과합니다. ${
+        isContract
+          ? "초과분은 무급병가 전환 또는 계약 유지 여부를 교감·행정실과 협의하세요."
+          : "잔여 연가 활용 또는 질병휴직 전환 여부를 교감·인사담당자와 협의하세요."
+      }`,
     });
   }
 
   const subtypeLabel = isGeneralSick
-    ? "일반병가 (연 60일 한도)"
+    ? isContract && annualLimit !== null
+      ? `일반병가 (기간제 유급 ${annualLimit}일 한도)`
+      : "일반병가 (연 60일 한도)"
     : isOfficialSick
     ? "공무상병가 (연 180일 한도)"
     : `공가 (${input.officialLeaveReason || "법정 공가 사유"})`;
@@ -978,7 +1067,7 @@ export function calculateSickOrOfficialLeave(
   const metrics: CalcMetric[] = [
     {
       label: isGeneralSick ? "연간 병가 누계" : "금회 적용 일수",
-      value: isGeneralSick ? `${cumulativeSickDays}일 / 60일` : `${requestedDays}일`,
+      value: isGeneralSick ? `${cumulativeSickDays}일 / ${annualLimit ?? 60}일` : `${requestedDays}일`,
       emphasis:
         requiresMedicalCertificate ||
         (annualLimit !== null && cumulativeSickDays > annualLimit)
@@ -1558,28 +1647,239 @@ export function calculateArticle41Training(
 }
 
 /**
- * 통합 진입점: 선택된 복무 카테고리에 따라 결정론적 계산 실행
+ * 9. 장기재직휴가 계산기 (2025.7 국가공무원 복무규정 신설)
+ * - 재직 10년 이상 20년 미만: 5일 / 20년 이상: 7일 (토·공휴일 제외)
+ */
+export function calculateLongServiceLeave(
+  input: LongServiceInput,
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+): LeaveCalcResult {
+  const rule = LONG_SERVICE_BRACKETS[input.bracket];
+  const used = Math.max(0, input.usedDaysInBracket);
+  const requestedDays = Math.max(1, input.requestedDays);
+  const remainingAfter = rule.totalDays - used - requestedDays;
+
+  const span = computeBusinessDaysSpan(
+    input.startDate,
+    requestedDays,
+    settings.extraHolidays,
+    settings.extraHolidayLabels
+  );
+
+  const warnings: CalcWarning[] = [];
+  if (remainingAfter < 0) {
+    warnings.push({
+      level: "critical",
+      title: `장기재직휴가 구간 한도(${rule.totalDays}일) ${Math.abs(remainingAfter)}일 초과`,
+      detail: `${rule.label} 구간에서 기사용(${used}일)을 제외한 잔여일은 ${Math.max(0, rule.totalDays - used)}일입니다.`,
+    });
+  } else {
+    warnings.push({
+      level: "info",
+      title: `장기재직휴가 신청 후 잔여 ${remainingAfter}일 (${rule.label})`,
+      detail:
+        "장기재직휴가는 토·일·공휴일을 제외한 근무일 기준으로 차감되며, 해당 재직기간 구간 내 분할 사용 및 소멸 시효는 소속 교육청 세부 지침을 확인하세요.",
+    });
+  }
+
+  return {
+    category: "long_service",
+    categoryLabel: "장기재직휴가",
+    subtypeLabel: rule.label,
+    startDate: span.effectiveStartDate,
+    endDate: span.endDate,
+    returnToWorkDate: span.returnToWorkDate,
+    appliedDays: requestedDays,
+    calendarSpanDays: span.calendarSpanDays,
+    holidayRuleMode: "excluded",
+    holidayRuleLabel: "토·일·공휴일 제외 (재직구간별 5~7일)",
+    holidaysInRange: span.holidaysInRange,
+    weekendDaysCount: span.weekendDaysCount,
+    metrics: [
+      {
+        label: "구간 부여 / 잔여",
+        value: `잔여 ${remainingAfter}일 / ${rule.totalDays}일`,
+        emphasis: remainingAfter < 0 ? "danger" : "primary",
+        hint: `기사용 ${used}일 + 금회 ${requestedDays}일`,
+      },
+      {
+        label: "휴가 종료일",
+        value: formatKoreanDate(span.endDate),
+        emphasis: "neutral",
+        hint: `제외 휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일`,
+      },
+      {
+        label: "출근 복귀일",
+        value: formatKoreanDate(span.returnToWorkDate),
+        emphasis: "neutral",
+        hint: "분할 사용 가능",
+      },
+    ],
+    formulaBreakdown: [
+      `법적 근거: 「국가공무원 복무규정」 제20조 장기재직휴가 (2025.7 신설)`,
+      `재직 구간: ${rule.label} — 잔여 산정: ${rule.totalDays}일 - 기사용 ${used}일 - 금회 ${requestedDays}일 = ${remainingAfter}일`,
+      `적용 기간: ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)}`,
+    ],
+    warnings,
+    requiredDocuments: [
+      "별도 증빙 서류 불필요 (나이스 재직기간·임용일 기준 자동 확인)",
+      "수업일 사용 시 수업 결·보강 계획 사전 수립 권장",
+    ],
+    offlineNeisDrafts: [
+      {
+        label: "표준 간결형",
+        text: `장기재직 특별휴가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일 / ${rule.label})`,
+      },
+      {
+        label: "수업·업무조치 포함형",
+        text: `${rule.label} 장기재직휴가(${requestedDays}일)를 신청합니다. (기간: ${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)} / 수업 결보강 및 업무 인계 조치 완료)`,
+      },
+    ],
+    markedDays: span.markedDays,
+    anonymousScenarioSummary: `복무유형: 장기재직휴가(${rule.label}, 기사용 ${used}일, 시작일 ${input.startDate}, 금회 ${requestedDays}일, 잔여 ${remainingAfter}일, 종료일 ${span.endDate})`,
+  };
+}
+
+/**
+ * 연도 경계(12월 말 ~ 1월 초)에 걸친 복무의 연도별 일수 분할 산정
+ */
+export function buildYearSplitBreakdown(result: LeaveCalcResult): YearSplitSegment[] | undefined {
+  if (result.startDate.slice(0, 4) === result.endDate.slice(0, 4)) {
+    return undefined;
+  }
+
+  const countedKinds =
+    result.holidayRuleMode === "excluded"
+      ? new Set(["leave_applied"])
+      : new Set(["leave_applied", "holiday_included", "weekend_included", "delivery_date"]);
+
+  const byYear = new Map<number, string[]>();
+  for (const m of result.markedDays) {
+    if (!countedKinds.has(m.kind)) continue;
+    const yr = Number(m.date.slice(0, 4));
+    const list = byYear.get(yr) ?? [];
+    list.push(m.date);
+    byYear.set(yr, list);
+  }
+
+  if (byYear.size < 2) return undefined;
+
+  return Array.from(byYear.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([year, dates]) => {
+      const sorted = [...dates].sort();
+      return {
+        year,
+        startDate: sorted[0],
+        endDate: sorted[sorted.length - 1],
+        appliedDays: sorted.length,
+      };
+    });
+}
+
+function enrichCalcResult(
+  result: LeaveCalcResult,
+  employmentType: TeacherEmploymentType
+): LeaveCalcResult {
+  const warnings = [...result.warnings];
+  const formulaBreakdown = [...result.formulaBreakdown];
+  const offlineNeisDrafts = [...result.offlineNeisDrafts];
+
+  // 1. 공휴일 미등록 연도 안내
+  if (
+    !isHolidayYearSupported(result.startDate) ||
+    !isHolidayYearSupported(result.endDate)
+  ) {
+    warnings.push({
+      level: "warning",
+      title: `법정 공휴일 미등록 연도 포함 (지원 범위: ${SUPPORTED_HOLIDAY_YEAR_MIN}~${SUPPORTED_HOLIDAY_YEAR_MAX}년)`,
+      detail:
+        "해당 연도의 음력 공휴일·대체공휴일이 자동 반영되지 않을 수 있으니 '기준 설정'에서 공휴일을 직접 추가하거나 달력을 재확인하세요.",
+    });
+  }
+
+  // 2. 연도 경계(12월 말 ~ 1월 초) 자동 분할 판정
+  const yearSplitBreakdown = buildYearSplitBreakdown(result);
+  if (yearSplitBreakdown && yearSplitBreakdown.length >= 2) {
+    const splitSummary = yearSplitBreakdown
+      .map(
+        (seg) =>
+          `${seg.year}년 ${seg.appliedDays}일(${formatKoreanDate(seg.startDate)}~${formatKoreanDate(seg.endDate)})`
+      )
+      .join(" + ");
+
+    warnings.push({
+      level: "warning",
+      title: `연도 경계(12월~1월) 걸쳐 있음 — 나이스 연도별 ${yearSplitBreakdown.length}건 분리 상신 권장`,
+      detail: `연도별 귀속 일수: ${splitSummary}. 나이스(NEIS)는 연가·병가·가족돌봄 일수를 연도별로 집계하므로 해가 바뀌는 기간은 연도별로 나누어 상신해야 합니다.`,
+    });
+    formulaBreakdown.push(`연도별 귀속 분할: ${splitSummary}`);
+    offlineNeisDrafts.push({
+      label: "연도별 분리 상신용 안내",
+      text: yearSplitBreakdown
+        .map(
+          (seg, i) =>
+            `[${i + 1}건·${seg.year}년 귀속] ${result.categoryLabel} (${formatKoreanDate(seg.startDate)}~${formatKoreanDate(seg.endDate)}, ${seg.appliedDays}일)`
+        )
+        .join(" / "),
+    });
+  }
+
+  return {
+    ...result,
+    employmentType,
+    warnings,
+    formulaBreakdown,
+    offlineNeisDrafts,
+    yearSplitBreakdown,
+    payImpactGuide: buildPayImpactGuide(result, employmentType),
+  };
+}
+
+/**
+ * 통합 진입점: 선택된 복무 카테고리와 교원 신분에 따라 결정론적 계산 실행
  */
 export function runLeaveSimulation(
   input: LeaveSimulationInput,
   settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
 ): LeaveCalcResult {
+  const emp = input.employmentType ?? "regular";
+  let rawResult: LeaveCalcResult;
+
   switch (input.category) {
     case "annual":
-      return calculateAnnualLeave(input.annual, settings);
+      rawResult = calculateAnnualLeave(input.annual, settings, emp, input.contractProfile);
+      break;
     case "family_event":
-      return calculateFamilyEventLeave(input.familyEvent, settings);
+      rawResult = calculateFamilyEventLeave(input.familyEvent, settings);
+      break;
     case "maternity":
-      return calculateMaternityLeave(input.maternity, settings);
+      rawResult = calculateMaternityLeave(input.maternity, settings);
+      break;
     case "childcare_maternal_time":
-      return calculateChildcareMaternalTime(input.childcareTime, settings);
+      rawResult = calculateChildcareMaternalTime(input.childcareTime, settings);
+      break;
     case "sick_official":
-      return calculateSickOrOfficialLeave(input.sickOfficial, settings);
+      rawResult = calculateSickOrOfficialLeave(
+        input.sickOfficial,
+        settings,
+        emp,
+        input.contractProfile
+      );
+      break;
     case "family_care":
-      return calculateFamilyCareLeave(input.familyCare, settings);
+      rawResult = calculateFamilyCareLeave(input.familyCare, settings);
+      break;
     case "special_maternal":
-      return calculateSpecialMaternalLeave(input.specialMaternal, settings);
+      rawResult = calculateSpecialMaternalLeave(input.specialMaternal, settings);
+      break;
     case "article41_training":
-      return calculateArticle41Training(input.article41, settings);
+      rawResult = calculateArticle41Training(input.article41, settings);
+      break;
+    case "long_service":
+      rawResult = calculateLongServiceLeave(input.longService, settings);
+      break;
   }
+
+  return enrichCalcResult(rawResult, emp);
 }

@@ -29,7 +29,10 @@ function fromBase64Url(encoded: string): string {
  */
 export function encodeAnonymousSharePayload(input: LeaveSimulationInput): string {
   const safePayload: Record<string, unknown> = {
-    v: 2,
+    v: 3,
+    employmentType: input.employmentType ?? "regular",
+    contractProfile:
+      input.employmentType === "contract" ? input.contractProfile : undefined,
     category: input.category,
   };
 
@@ -43,6 +46,8 @@ export function encodeAnonymousSharePayload(input: LeaveSimulationInput): string
         requestedDays: input.annual.requestedDays,
         exemptAbsenceApplied: !!input.annual.exemptAbsenceApplied,
         isSchoolVacation: !!input.annual.isSchoolVacation,
+        savedCarryoverDays: input.annual.savedCarryoverDays ?? 0,
+        advanceBorrowDays: input.annual.advanceBorrowDays ?? 0,
       };
       break;
     case "family_event":
@@ -114,6 +119,14 @@ export function encodeAnonymousSharePayload(input: LeaveSimulationInput): string
         isOverseas: input.article41.isOverseas,
       };
       break;
+    case "long_service":
+      safePayload.longService = {
+        bracket: input.longService.bracket,
+        usedDaysInBracket: input.longService.usedDaysInBracket,
+        startDate: input.longService.startDate,
+        requestedDays: input.longService.requestedDays,
+      };
+      break;
   }
 
   return `${HASH_PREFIX}${toBase64Url(JSON.stringify(safePayload))}`;
@@ -139,6 +152,10 @@ export function decodeAnonymousShareHash(
 
     return {
       ...fallback,
+      employmentType: parsed.employmentType ?? fallback.employmentType,
+      contractProfile: parsed.contractProfile
+        ? { ...fallback.contractProfile, ...parsed.contractProfile }
+        : fallback.contractProfile,
       category: parsed.category as LeaveSimulationInput["category"],
       annual: parsed.annual ? { ...fallback.annual, ...parsed.annual } : fallback.annual,
       familyEvent: parsed.familyEvent
@@ -162,6 +179,9 @@ export function decodeAnonymousShareHash(
       article41: parsed.article41
         ? { ...fallback.article41, ...parsed.article41 }
         : fallback.article41,
+      longService: parsed.longService
+        ? { ...fallback.longService, ...parsed.longService }
+        : fallback.longService,
       customQuestion: "",
     };
   } catch {

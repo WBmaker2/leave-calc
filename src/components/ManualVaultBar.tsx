@@ -6,12 +6,16 @@ import {
   Download,
   KeyRound,
   Loader2,
+  Moon,
+  Search,
   ShieldCheck,
   SlidersHorizontal,
+  Sun,
   Trash2,
   Upload,
 } from "lucide-react";
 import type { UploadManualProgress } from "../services/gemini/manualStoreService";
+import type { ThemeMode } from "../services/storage/leaveDb";
 import type { ManualDocumentScope, ManualVaultRecord } from "../types/leaveCalc";
 
 interface BeforeInstallPromptEvent extends Event {
@@ -22,6 +26,7 @@ interface BeforeInstallPromptEvent extends Event {
 interface ManualVaultBarProps {
   apiKey: string;
   regionName: string;
+  themeMode: ThemeMode;
   vault: ManualVaultRecord | null;
   hasMultipleScopes: boolean;
   uploadProgress: UploadManualProgress | null;
@@ -29,6 +34,8 @@ interface ManualVaultBarProps {
   onUploadPdf: (file: File, scope: ManualDocumentScope) => void;
   onClearVault: () => void;
   onOpenSettings: () => void;
+  onOpenCommandPalette: () => void;
+  onToggleTheme: () => void;
 }
 
 const MAX_FREE_STORE_BYTES = 1024 * 1024 * 1024; // 1GB 무료 저장소
@@ -48,6 +55,7 @@ function formatBytes(bytes: number): string {
 export function ManualVaultBar({
   apiKey,
   regionName,
+  themeMode,
   vault,
   hasMultipleScopes,
   uploadProgress,
@@ -55,6 +63,8 @@ export function ManualVaultBar({
   onUploadPdf,
   onClearVault,
   onOpenSettings,
+  onOpenCommandPalette,
+  onToggleTheme,
 }: ManualVaultBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedScope, setSelectedScope] = useState<ManualDocumentScope>("moe");
@@ -105,16 +115,42 @@ export function ManualVaultBar({
                   LeaveCalc
                 </h1>
                 <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
-                  교원 복무 시뮬레이터 v2
+                  교원 복무 워크벤치 v4
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                {regionName} · 8대 복무 로컬 계산 + 다중 PDF 근거 비교
+                {regionName} · 9대 복무·기간제·연간장부 + 다중 PDF 근거 Q&amp;A
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenCommandPalette}
+              title="빠른 복무 검색 명령 팔레트 (Cmd/Ctrl + K)"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+            >
+              <Search className="h-3.5 w-3.5 text-teal-700" />
+              <span className="hidden sm:inline">빠른 검색</span>
+              <kbd className="rounded border border-slate-300 bg-white px-1 py-0.5 font-mono text-[10px] text-slate-500">
+                ⌘K
+              </kbd>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label={themeMode === "dark" ? "라이트 모드로 전환" : "다크 모드로 전환"}
+              title={themeMode === "dark" ? "라이트 모드" : "다크·고대비 모드"}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            >
+              {themeMode === "dark" ? (
+                <Sun className="h-4 w-4 text-amber-500" />
+              ) : (
+                <Moon className="h-4 w-4 text-slate-600" />
+              )}
+            </button>
             {installPrompt && (
               <button
                 type="button"

@@ -1,10 +1,23 @@
 import { useState } from "react";
-import { Check, Copy, History, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Check,
+  Copy,
+  FileDown,
+  FileSpreadsheet,
+  History,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 import { formatKoreanDate } from "../services/calc/leaveRuleCalculator";
+import {
+  downloadBatchCsv,
+  downloadBatchSummaryHwpx,
+} from "../services/export/batchReportExporter";
 import type { AuditHistoryEntry } from "../types/leaveCalc";
 
 interface AuditHistoryDrawerProps {
   entries: AuditHistoryEntry[];
+  regionName: string;
   onLoadEntry: (entry: AuditHistoryEntry) => void;
   onDeleteEntry: (id: string) => void;
   onClearAll: () => void;
@@ -12,11 +25,23 @@ interface AuditHistoryDrawerProps {
 
 export function AuditHistoryDrawer({
   entries,
+  regionName,
   onLoadEntry,
   onDeleteEntry,
   onClearAll,
 }: AuditHistoryDrawerProps) {
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+
+  const toRows = () =>
+    entries.map((item) => ({
+      categoryLabel: item.calcResult.categoryLabel,
+      subtypeLabel: item.calcResult.subtypeLabel,
+      startDate: item.calcResult.startDate,
+      endDate: item.calcResult.endDate,
+      appliedDays: item.calcResult.appliedDays,
+      note: item.calcResult.holidayRuleLabel,
+    }));
 
   const handleCopyBatchSummary = async () => {
     const lines = entries.map((item, idx) => {
@@ -38,21 +63,54 @@ export function AuditHistoryDrawer({
     setTimeout(() => setCopiedSummary(false), 1800);
   };
 
+  const handleExportCsv = () => {
+    const file = downloadBatchCsv(toRows(), "교무실복무검토이력");
+    setExportNotice(`엑셀 호환 CSV(${file})를 저장했습니다.`);
+    setTimeout(() => setExportNotice(null), 2500);
+  };
+
+  const handleExportHwpx = async () => {
+    const file = await downloadBatchSummaryHwpx({
+      title: "교원 복무 일괄 검토 요약표",
+      regionName,
+      rows: toRows(),
+      filePrefix: "교무실복무통합검토표",
+    });
+    setExportNotice(`통합 HWPX 요약표(${file})를 저장했습니다.`);
+    setTimeout(() => setExportNotice(null), 2500);
+  };
+
   return (
     <section className="rounded-xl border border-slate-200 bg-white p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
             <History className="h-4 w-4 text-teal-700" />
-            <span>검토 이력 &amp; 복무담당자 일괄 요약 ({entries.length}/30)</span>
+            <span>검토 이력 &amp; 복무담당자 일괄 보고 ({entries.length}/30)</span>
           </h2>
           <p className="mt-0.5 text-xs text-slate-500">
-            IndexedDB 로컬에 익명 검토 건을 저장해 언제든 불러오거나 일괄 요약 텍스트로 복사할 수 있습니다.
+            IndexedDB 로컬에 익명 검토 건을 저장해 엑셀 CSV·통합 HWPX 요약표로 일괄 출력합니다.
           </p>
         </div>
 
         {entries.length > 0 && (
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-teal-700" />
+              <span>엑셀 CSV</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportHwpx}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              <FileDown className="h-3.5 w-3.5 text-teal-700" />
+              <span>통합 HWPX</span>
+            </button>
             <button
               type="button"
               onClick={handleCopyBatchSummary}
@@ -61,12 +119,12 @@ export function AuditHistoryDrawer({
               {copiedSummary ? (
                 <>
                   <Check className="h-3.5 w-3.5 text-teal-700" />
-                  <span className="text-teal-800">일괄 요약 복사됨</span>
+                  <span className="text-teal-800">복사됨</span>
                 </>
               ) : (
                 <>
                   <Copy className="h-3.5 w-3.5" />
-                  <span>전체 일괄 요약 복사</span>
+                  <span>텍스트 복사</span>
                 </>
               )}
             </button>
@@ -75,11 +133,17 @@ export function AuditHistoryDrawer({
               onClick={onClearAll}
               className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
             >
-              전체 비우기
+              비우기
             </button>
           </div>
         )}
       </div>
+
+      {exportNotice && (
+        <p role="status" className="mt-2 text-xs font-medium text-teal-800">
+          {exportNotice}
+        </p>
+      )}
 
       {entries.length === 0 ? (
         <div className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-4 text-xs text-slate-500">
