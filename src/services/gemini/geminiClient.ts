@@ -58,3 +58,34 @@ export function formatGeminiError(error: unknown): string {
   }
   return "Gemini API 요청 중 알 수 없는 오류가 발생했습니다.";
 }
+
+/**
+ * Google AI Studio API 키 유효성 경량 검증 (gemini-3.5-flash-lite)
+ */
+export async function testGeminiApiKey(apiKey: string): Promise<{
+  ok: boolean;
+  message: string;
+  latencyMs?: number;
+}> {
+  const started = Date.now();
+  try {
+    const ai = createGeminiClient(apiKey);
+    const resp = await ai.interactions.create({
+      model: GEMINI_MODEL,
+      input: "연결 확인용입니다. 'OK' 두 글자만 응답하세요.",
+      store: false,
+      generation_config: { thinking_level: "minimal" },
+    });
+    const latencyMs = Date.now() - started;
+    if (resp.output_text) {
+      return {
+        ok: true,
+        message: `연결 성공 (${GEMINI_MODEL}, ${latencyMs}ms)`,
+        latencyMs,
+      };
+    }
+    return { ok: true, message: `연결 성공 (${latencyMs}ms)`, latencyMs };
+  } catch (err) {
+    return { ok: false, message: formatGeminiError(err) };
+  }
+}

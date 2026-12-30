@@ -1,8 +1,9 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   CheckCircle2,
   Database,
+  Download,
   KeyRound,
   Loader2,
   ShieldCheck,
@@ -11,20 +12,32 @@ import {
   Upload,
 } from "lucide-react";
 import type { UploadManualProgress } from "../services/gemini/manualStoreService";
-import type { ManualVaultRecord } from "../types/leaveCalc";
+import type { ManualDocumentScope, ManualVaultRecord } from "../types/leaveCalc";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
 
 interface ManualVaultBarProps {
   apiKey: string;
   regionName: string;
   vault: ManualVaultRecord | null;
+  hasMultipleScopes: boolean;
   uploadProgress: UploadManualProgress | null;
   uploadError: string | null;
-  onUploadPdf: (file: File) => void;
+  onUploadPdf: (file: File, scope: ManualDocumentScope) => void;
   onClearVault: () => void;
   onOpenSettings: () => void;
 }
 
 const MAX_FREE_STORE_BYTES = 1024 * 1024 * 1024; // 1GB 무료 저장소
+
+const SCOPE_LABELS: Record<ManualDocumentScope, string> = {
+  moe: "교육부 표준",
+  regional: "시도교육청 지침",
+  school: "학교 내부 규정",
+};
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -36,6 +49,7 @@ export function ManualVaultBar({
   apiKey,
   regionName,
   vault,
+  hasMultipleScopes,
   uploadProgress,
   uploadError,
   onUploadPdf,
@@ -43,6 +57,25 @@ export function ManualVaultBar({
   onOpenSettings,
 }: ManualVaultBarProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [selectedScope, setSelectedScope] = useState<ManualDocumentScope>("moe");
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(
+    null
+  );
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+  }, []);
+
+  const handleInstallPwa = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    setInstallPrompt(null);
+  };
 
   const totalBytes =
     vault?.files.reduce((acc, f) => acc + (f.sizeBytes || 0), 0) ?? 0;
@@ -52,13 +85,13 @@ export function ManualVaultBar({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      onUploadPdf(file);
+      onUploadPdf(file, selectedScope);
     }
     e.target.value = "";
   };
 
   return (
-    <header className="border-b border-slate-200 bg-white">
+    <header className="no-print border-b border-slate-200 bg-white">
       <div className="mx-auto max-w-7xl px-4 py-3.5 sm:px-6">
         {/* 상단 브랜드 & 주요 컨트롤 */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -72,16 +105,27 @@ export function ManualVaultBar({
                   LeaveCalc
                 </h1>
                 <span className="rounded-full border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-medium text-teal-800">
-                  교원 복무 시뮬레이터
+                  교원 복무 시뮬레이터 v2
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                {regionName} · 법정 일수 로컬 계산 + 복무요령 PDF 근거 확인
+                {regionName} · 8대 복무 로컬 계산 + 다중 PDF 근거 비교
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={handleInstallPwa}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1.5 text-xs font-medium text-teal-900 hover:bg-teal-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>오프라인 앱 설치</span>
+              </button>
+            )}
+
             <span
               className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800"
               title="실명·학교명·진단명은 전송하지 않고 익명 날짜·일수 조건만 처리합니다."
@@ -114,12 +158,12 @@ export function ManualVaultBar({
           </div>
         </div>
 
-        {/* 복무요령 PDF 영구 서고 상태 바 */}
+        {/* 복무요령 PDF 영구 서고 상태 바 (다중 스코프 지원) */}
         <div className="mt-3 flex flex-col gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
               <Database className="h-3.5 w-3.5 text-teal-700" />
-              <span>복무업무 처리요령 PDF 서고</span>
+              <span>복무요령 PDF 서고</span>
             </div>
 
             {vault && vault.files.length > 0 ? (
@@ -128,23 +172,33 @@ export function ManualVaultBar({
                   <CheckCircle2 className="h-3 w-3" />
                   영구 색인 {vault.files.length}건
                 </span>
-                <span className="max-w-[260px] truncate text-xs text-slate-600" title={vault.files.map((f) => f.fileName).join(", ")}>
-                  {vault.files[vault.files.length - 1].fileName}
-                  {vault.files.length > 1 ? ` 외 ${vault.files.length - 1}건` : ""}
-                </span>
+                {hasMultipleScopes && (
+                  <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                    교육부 vs 시도·학교 비교 활성
+                  </span>
+                )}
+                {vault.files.slice(-2).map((f) => (
+                  <span
+                    key={f.id}
+                    className="max-w-[180px] truncate rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600"
+                    title={`[${SCOPE_LABELS[f.scope ?? "moe"]}] ${f.fileName}`}
+                  >
+                    [{SCOPE_LABELS[f.scope ?? "moe"]}] {f.fileName}
+                  </span>
+                ))}
               </div>
             ) : (
               <span className="text-xs text-slate-500">
-                미색인 — 교육부·시도교육청 복무요령 PDF를 1회 업로드하면 48시간 만료 없이 영구 검색됩니다 (무료 1GB)
+                미색인 — 교육부 표준·시도교육청 지침 PDF를 함께 색인하면 원문 출처와 특례 차이를 자동 비교합니다 (1GB 무료)
               </span>
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
             {/* 1GB 용량 게이지 */}
             <div className="flex items-center gap-2">
               <div
-                className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-200"
+                className="h-1.5 w-20 overflow-hidden rounded-full bg-slate-200"
                 role="progressbar"
                 aria-label="복무요령 PDF 서고 무료 용량 사용률"
                 aria-valuenow={Math.round(usagePercent)}
@@ -160,6 +214,17 @@ export function ManualVaultBar({
                 {formatBytes(totalBytes)} / 1 GB
               </span>
             </div>
+
+            <select
+              aria-label="업로드할 복무요령 문서 구분"
+              value={selectedScope}
+              onChange={(e) => setSelectedScope(e.target.value as ManualDocumentScope)}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-700"
+            >
+              <option value="moe">교육부 표준</option>
+              <option value="regional">시도교육청 지침</option>
+              <option value="school">학교 내부 규정</option>
+            </select>
 
             <input
               ref={fileInputRef}

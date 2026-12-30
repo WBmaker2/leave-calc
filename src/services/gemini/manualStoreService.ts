@@ -4,6 +4,7 @@ import {
 } from "./geminiClient";
 import type {
   FileSearchAnnotationCitation,
+  ManualDocumentScope,
   ManualVaultRecord,
 } from "../../types/leaveCalc";
 
@@ -46,9 +47,10 @@ export async function uploadManualPdfToStore(params: {
   file: File;
   existingVault: ManualVaultRecord | null;
   regionTag: string;
+  scope?: ManualDocumentScope;
   onProgress?: (progress: UploadManualProgress) => void;
 }): Promise<ManualVaultRecord> {
-  const { apiKey, file, existingVault, regionTag, onProgress } = params;
+  const { apiKey, file, existingVault, regionTag, scope = "moe", onProgress } = params;
   const ai = createGeminiClient(apiKey);
 
   let storeName = existingVault?.storeName ?? "";
@@ -69,14 +71,21 @@ export async function uploadManualPdfToStore(params: {
     message: `'${file.name}' 문서를 서고에 업로드하는 중...`,
   });
 
+  const scopeLabelMap: Record<ManualDocumentScope, string> = {
+    moe: "교육부 표준",
+    regional: "시도교육청 지침",
+    school: "학교 내부 규정",
+  };
+
   let operation = await ai.fileSearchStores.uploadToFileSearchStore({
     file,
     fileSearchStoreName: storeName,
     config: {
-      displayName: file.name,
+      displayName: `[${scopeLabelMap[scope]}] ${file.name}`,
       mimeType: file.type || "application/pdf",
       customMetadata: [
         { key: "region", stringValue: regionTag },
+        { key: "scope", stringValue: scope },
         { key: "doc_type", stringValue: "teacher_leave_manual" },
       ],
     },
@@ -115,6 +124,7 @@ export async function uploadManualPdfToStore(params: {
     fileName: file.name,
     sizeBytes: file.size,
     uploadedAt: nowIso,
+    scope,
     documentName:
       (operation.response as { documentName?: string } | undefined)?.documentName,
   };

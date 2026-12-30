@@ -9,6 +9,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
+          react: ["react", "react-dom"],
+          icons: ["lucide-react"],
           genai: ["@google/genai"],
           jszip: ["jszip"],
         },

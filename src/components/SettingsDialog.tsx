@@ -1,6 +1,24 @@
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, KeyRound, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
-import { DEFAULT_CUSTOM_RULE_SETTINGS } from "../constants/leaveRuleTables";
+import {
+  CalendarPlus,
+  CheckCircle2,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  Wifi,
+  X,
+} from "lucide-react";
+import {
+  DEFAULT_CUSTOM_RULE_SETTINGS,
+  REGIONAL_RULE_PRESETS,
+} from "../constants/leaveRuleTables";
+import { parseSchoolHolidaysFromIcs } from "../services/calendar/icsHolidayImporter";
+import { testGeminiApiKey } from "../services/gemini/geminiClient";
 import type { CustomRuleSettings } from "../types/leaveCalc";
 
 interface SettingsDialogProps {
@@ -21,18 +39,29 @@ export function SettingsDialog({
   onSaveSettings,
 }: SettingsDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const icsInputRef = useRef<HTMLInputElement>(null);
+
   const [draftKey, setDraftKey] = useState(apiKey);
   const [showKey, setShowKey] = useState(false);
+  const [testingKey, setTestingKey] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
   const [draftSettings, setDraftSettings] = useState<CustomRuleSettings>(settings);
   const [newHolidayDate, setNewHolidayDate] = useState("");
+  const [icsImportNotice, setIcsImportNotice] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
   useEffect(() => {
     setDraftKey(apiKey);
+    setKeyTestResult(null);
   }, [apiKey, open]);
 
   useEffect(() => {
     setDraftSettings(settings);
+    setIcsImportNotice(null);
   }, [settings, open]);
 
   useEffect(() => {
@@ -85,6 +114,18 @@ export function SettingsDialog({
     };
   }, [onClose]);
 
+  const handleTestKey = async () => {
+    setKeyTestResult(null);
+    if (!draftKey.trim()) {
+      setKeyTestResult({ ok: false, message: "먼저 API 키를 입력해 주세요." });
+      return;
+    }
+    setTestingKey(true);
+    const res = await testGeminiApiKey(draftKey);
+    setTestingKey(false);
+    setKeyTestResult(res);
+  };
+
   const handleAddHoliday = () => {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(newHolidayDate)) return;
     if (draftSettings.extraHolidays.includes(newHolidayDate)) return;
@@ -96,10 +137,45 @@ export function SettingsDialog({
   };
 
   const handleRemoveHoliday = (dateStr: string) => {
-    setDraftSettings((prev) => ({
-      ...prev,
-      extraHolidays: prev.extraHolidays.filter((d) => d !== dateStr),
-    }));
+    setDraftSettings((prev) => {
+      const nextLabels = { ...(prev.extraHolidayLabels ?? {}) };
+      delete nextLabels[dateStr];
+      return {
+        ...prev,
+        extraHolidays: prev.extraHolidays.filter((d) => d !== dateStr),
+        extraHolidayLabels: nextLabels,
+      };
+    });
+  };
+
+  const handleImportIcs = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    let imported = parseSchoolHolidaysFromIcs(text, true);
+    if (imported.length === 0) {
+      imported = parseSchoolHolidaysFromIcs(text, false);
+    }
+    if (imported.length === 0) {
+      setIcsImportNotice("학사일정 파일에서 휴업일 일정을 찾지 못했습니다.");
+      return;
+    }
+
+    setDraftSettings((prev) => {
+      const mergedDates = new Set(prev.extraHolidays);
+      const nextLabels = { ...(prev.extraHolidayLabels ?? {}) };
+      for (const item of imported) {
+        mergedDates.add(item.date);
+        nextLabels[item.date] = item.summary;
+      }
+      return {
+        ...prev,
+        extraHolidays: Array.from(mergedDates).sort(),
+        extraHolidayLabels: nextLabels,
+      };
+    });
+    setIcsImportNotice(`학사일정에서 휴업일 ${imported.length}건을 불러왔습니다.`);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -143,11 +219,22 @@ export function SettingsDialog({
             <KeyRound className="h-3.5 w-3.5 text-teal-700" />
             Google AI Studio 무료 API 키 (BYOK)
           </legend>
-          <div className="space-y-1.5">
-            <label htmlFor="gemini-api-key" className="block text-xs font-medium text-slate-700">
-              Gemini API Key (gemini-3.5-flash-lite 전용)
-            </label>
-            <div className="flex gap-2">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="gemini-api-key" className="block text-xs font-medium text-slate-700">
+                Gemini API Key (gemini-3.5-flash-lite 전용)
+              </label>
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-teal-800 hover:underline"
+              >
+                <span>무료 키 발급(AI Studio)</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+            <div className="flex gap-1.5">
               <input
                 id="gemini-api-key"
                 name="geminiApiKey"
@@ -164,11 +251,39 @@ export function SettingsDialog({
                 onClick={() => setShowKey((v) => !v)}
                 aria-pressed={showKey}
                 aria-label={showKey ? "API 키 숨기기" : "API 키 표시하기"}
-                className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-slate-600 hover:bg-slate-50"
+                className="inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white px-2.5 text-slate-600 hover:bg-slate-50"
               >
                 {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
               </button>
+              <button
+                type="button"
+                disabled={testingKey}
+                onClick={handleTestKey}
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-teal-600 bg-teal-50 px-2.5 text-xs font-semibold text-teal-900 hover:bg-teal-100 disabled:opacity-60"
+              >
+                {testingKey ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5" />
+                )}
+                <span>연결 테스트</span>
+              </button>
             </div>
+
+            {keyTestResult && (
+              <div
+                role="status"
+                className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs ${
+                  keyTestResult.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-rose-200 bg-rose-50 text-rose-800"
+                }`}
+              >
+                {keyTestResult.ok && <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />}
+                <span>{keyTestResult.message}</span>
+              </div>
+            )}
+
             <p className="text-xs leading-relaxed text-slate-500">
               API 키는 현재 브라우저 로컬 저장소에만 보관되며 외부 서버로 전송되지 않습니다.
               API 키가 없어도 Layer 1 로컬 법정 일수 계산기와 .hwpx/.ics 출력은 100% 오프라인으로 동작합니다.
@@ -176,11 +291,37 @@ export function SettingsDialog({
           </div>
         </fieldset>
 
-        {/* 시도교육청 기준 커스텀 */}
+        {/* 시도교육청 기준 프로필 프리셋 & 커스텀 */}
         <fieldset className="space-y-3 rounded-xl border border-slate-200 p-4">
           <legend className="px-1 text-xs font-semibold text-slate-700">
-            시도교육청 세부 복무 기준 커스텀
+            시도교육청 세부 복무 기준 프로필
           </legend>
+
+          <div>
+            <label htmlFor="regional-preset" className="mb-1 block text-xs font-medium text-slate-700">
+              교육청 프리셋 빠른 선택
+            </label>
+            <select
+              id="regional-preset"
+              value=""
+              onChange={(e) => {
+                const preset = REGIONAL_RULE_PRESETS.find((p) => p.id === e.target.value);
+                if (!preset) return;
+                setDraftSettings((prev) => ({
+                  ...prev,
+                  ...preset.settings,
+                }));
+              }}
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700"
+            >
+              <option value="">-- 교육부 표준 / 시도교육청 프로필 선택 --</option>
+              {REGIONAL_RULE_PRESETS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} ({p.note})
+                </option>
+              ))}
+            </select>
+          </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="sm:col-span-2">
@@ -245,11 +386,37 @@ export function SettingsDialog({
             </div>
           </div>
 
-          {/* 학교 지정 휴업일 추가 */}
-          <div className="border-t border-slate-100 pt-3">
-            <label htmlFor="extra-holiday-date" className="mb-1 block text-xs font-medium text-slate-700">
-              학교 개교기념일 · 재량휴업일 추가 (선택)
-            </label>
+          {/* 학교 지정 휴업일 수동 추가 + .ics 학사일정 일괄 가져오기 */}
+          <div className="space-y-2 border-t border-slate-100 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="extra-holiday-date" className="text-xs font-medium text-slate-700">
+                학교 개교기념일 · 재량휴업일 관리
+              </label>
+              <div>
+                <input
+                  ref={icsInputRef}
+                  type="file"
+                  accept=".ics,text/calendar"
+                  onChange={handleImportIcs}
+                  className="sr-only"
+                />
+                <button
+                  type="button"
+                  onClick={() => icsInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-md border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-900 hover:bg-teal-100"
+                >
+                  <CalendarPlus className="h-3.5 w-3.5" />
+                  <span>학사일정 (.ics) 일괄 가져오기</span>
+                </button>
+              </div>
+            </div>
+
+            {icsImportNotice && (
+              <p role="status" className="text-xs font-medium text-teal-800">
+                {icsImportNotice}
+              </p>
+            )}
+
             <div className="flex gap-2">
               <input
                 id="extra-holiday-date"
@@ -268,13 +435,16 @@ export function SettingsDialog({
               </button>
             </div>
             {draftSettings.extraHolidays.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {draftSettings.extraHolidays.map((d) => (
                   <span
                     key={d}
                     className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 text-xs text-slate-700 tabular-nums"
                   >
                     {d}
+                    {draftSettings.extraHolidayLabels?.[d]
+                      ? ` (${draftSettings.extraHolidayLabels[d]})`
+                      : ""}
                     <button
                       type="button"
                       onClick={() => handleRemoveHoliday(d)}

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   AlertTriangle,
+  BookmarkPlus,
   BookMarked,
   CalendarPlus,
   Check,
@@ -11,7 +12,9 @@ import {
   FileSearch,
   Info,
   Loader2,
+  Printer,
   Scale,
+  Share2,
   ShieldAlert,
   Terminal,
 } from "lucide-react";
@@ -20,6 +23,7 @@ import { downloadLeaveConfirmHwpx } from "../services/export/leaveConfirmHwpxBui
 import { downloadLeaveIcs } from "../services/export/leaveIcsExporter";
 import type { AuditPipelineProgress } from "../services/gemini/leaveAuditPipeline";
 import type {
+  ClassCoverageEntry,
   CombinedAiAuditResult,
   CustomRuleSettings,
   LeaveCalcResult,
@@ -31,12 +35,15 @@ interface ResultAndCitationPaneProps {
   settings: CustomRuleSettings;
   apiKey: string;
   vault: ManualVaultRecord | null;
+  classCoverages: ClassCoverageEntry[];
   auditResult: CombinedAiAuditResult | null;
   isAuditStale: boolean;
   auditProgress: AuditPipelineProgress | null;
   auditError: string | null;
   onRunAiAudit: () => void;
   onOpenSettings: () => void;
+  onGetShareUrl: () => string;
+  onSaveHistory: () => Promise<void>;
 }
 
 const CONCURRENT_BADGE_META: Record<
@@ -65,19 +72,31 @@ const CONCURRENT_BADGE_META: Record<
   },
 };
 
+const COVERAGE_METHOD_LABELS: Record<ClassCoverageEntry["method"], string> = {
+  self_makeup: "자체 보강",
+  colleague_swap: "수업 교체",
+  substitute_teacher: "보결·강사",
+  self_study: "자율·대체과제",
+};
+
 export function ResultAndCitationPane({
   calcResult,
   settings,
   apiKey,
   vault,
+  classCoverages,
   auditResult,
   isAuditStale,
   auditProgress,
   auditError,
   onRunAiAudit,
   onOpenSettings,
+  onGetShareUrl,
+  onSaveHistory,
 }: ResultAndCitationPaneProps) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [copiedShare, setCopiedShare] = useState(false);
+  const [savedHistory, setSavedHistory] = useState(false);
   const [checkedDocs, setCheckedDocs] = useState<Record<string, boolean>>({});
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
@@ -100,22 +119,40 @@ export function ResultAndCitationPane({
           note: "",
         }));
 
-  const handleCopy = async (text: string, idx: number) => {
+  const copyText = async (text: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx(null), 1800);
     } catch {
-      // fallback
       const textarea = document.createElement("textarea");
       textarea.value = text;
       document.body.appendChild(textarea);
       textarea.select();
       document.execCommand("copy");
       document.body.removeChild(textarea);
-      setCopiedIdx(idx);
-      setTimeout(() => setCopiedIdx(null), 1800);
     }
+  };
+
+  const handleCopy = async (text: string, idx: number) => {
+    await copyText(text);
+    setCopiedIdx(idx);
+    setTimeout(() => setCopiedIdx(null), 1800);
+  };
+
+  const handleCopyShareLink = async () => {
+    const shareUrl = onGetShareUrl();
+    await copyText(shareUrl);
+    setCopiedShare(true);
+    setExportStatus("개인정보가 제외된 익명 검토 링크를 클립보드에 복사했습니다.");
+    setTimeout(() => {
+      setCopiedShare(false);
+      setExportStatus(null);
+    }, 2500);
+  };
+
+  const handleSaveToHistoryClick = async () => {
+    await onSaveHistory();
+    setSavedHistory(true);
+    setTimeout(() => setSavedHistory(false), 1800);
   };
 
   const handleDownloadHwpx = async () => {
@@ -124,10 +161,15 @@ export function ResultAndCitationPane({
         calcResult,
         settings,
         aiAudit: isAuditStale ? null : auditResult,
+        classCoverages,
         generatedAtIso: new Date().toISOString(),
       });
-      setExportStatus(`복무 검토 확인서(${fileName})를 저장했습니다.`);
-      setTimeout(() => setExportStatus(null), 3000);
+      setExportStatus(
+        `복무 검토 확인서(${fileName})를 저장했습니다.${
+          classCoverages.length > 0 ? ` (결·보강 ${classCoverages.length}건 포함)` : ""
+        }`
+      );
+      setTimeout(() => setExportStatus(null), 3200);
     } catch (err) {
       setExportStatus(
         `HWPX 생성 오류: ${err instanceof Error ? err.message : "알 수 없는 오류"}`
@@ -141,8 +183,22 @@ export function ResultAndCitationPane({
     setTimeout(() => setExportStatus(null), 3000);
   };
 
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
   return (
-    <div className="space-y-4">
+    <div className="print-sheet space-y-4">
+      {/* A4 인쇄(PDF) 전용 공문서 헤더 */}
+      <div className="print-only border-b-2 border-slate-900 pb-3">
+        <h1 className="text-center text-xl font-bold text-slate-900">
+          교원 복무 법정 일수 검토 확인서
+        </h1>
+        <p className="mt-1 text-center text-xs text-slate-600">
+          적용 기준: {settings.regionName} · 개인정보 비포함(익명 검토본)
+        </p>
+      </div>
+
       {/* Layer 1: 오프라인 로컬 결정론적 산정 결과 */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -156,10 +212,43 @@ export function ResultAndCitationPane({
               {formatKoreanDate(calcResult.returnToWorkDate)}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-semibold text-teal-800">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            로컬 즉시 계산 완료
-          </span>
+          <div className="no-print flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleCopyShareLink}
+              title="개인정보가 제외된 익명 시뮬레이션 URL 복사 (쿨메신저·이메일 공유용)"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {copiedShare ? (
+                <>
+                  <Check className="h-3 w-3 text-teal-700" />
+                  <span className="text-teal-800">링크 복사됨</span>
+                </>
+              ) : (
+                <>
+                  <Share2 className="h-3 w-3 text-teal-700" />
+                  <span>익명 공유 링크</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveToHistoryClick}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+            >
+              {savedHistory ? (
+                <>
+                  <Check className="h-3 w-3 text-teal-700" />
+                  <span className="text-teal-800">이력 저장됨</span>
+                </>
+              ) : (
+                <>
+                  <BookmarkPlus className="h-3 w-3 text-teal-700" />
+                  <span>검토 이력에 저장</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* 핵심 지표 3칸 */}
@@ -168,12 +257,16 @@ export function ResultAndCitationPane({
             const boxStyle =
               metric.emphasis === "danger"
                 ? "border-rose-200 bg-rose-50/70"
+                : metric.emphasis === "warning"
+                ? "border-amber-200 bg-amber-50/70"
                 : metric.emphasis === "primary"
                 ? "border-teal-200 bg-teal-50/60"
                 : "border-slate-200 bg-slate-50/70";
             const valueStyle =
               metric.emphasis === "danger"
                 ? "text-rose-800"
+                : metric.emphasis === "warning"
+                ? "text-amber-900"
                 : metric.emphasis === "primary"
                 ? "text-teal-900"
                 : "text-slate-900";
@@ -238,7 +331,9 @@ export function ResultAndCitationPane({
 
         {/* 산정 공식 상세 */}
         <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50/60 px-3.5 py-3">
-          <h3 className="text-xs font-semibold text-slate-700">산정 근거 및 계산 내역</h3>
+          <h3 className="text-xs font-semibold text-slate-700">
+            산정 근거 및 계산 내역
+          </h3>
           <ul className="mt-1.5 space-y-1 text-xs leading-relaxed text-slate-600">
             {calcResult.formulaBreakdown.map((line, i) => (
               <li key={i} className="flex items-start gap-1.5 tabular-nums">
@@ -267,7 +362,7 @@ export function ResultAndCitationPane({
             type="button"
             disabled={isRunningAudit}
             onClick={apiKey ? onRunAiAudit : onOpenSettings}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60"
+            className="no-print inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {isRunningAudit ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -284,7 +379,6 @@ export function ResultAndCitationPane({
           </button>
         </div>
 
-        {/* 진행 상태 */}
         {auditProgress && (
           <div
             role="status"
@@ -300,7 +394,6 @@ export function ResultAndCitationPane({
           </div>
         )}
 
-        {/* 오류 안내 */}
         {auditError && (
           <div
             role="alert"
@@ -310,14 +403,12 @@ export function ResultAndCitationPane({
           </div>
         )}
 
-        {/* 입력 변경으로 인한 구버전 알림 */}
         {isAuditStale && (
-          <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          <div className="no-print mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
             입력 조건이 변경되었습니다. 최신 조건에 맞는 원문 근거와 검산 결과를 보려면 위 버튼을 다시 실행해 주세요.
           </div>
         )}
 
-        {/* AI 결과 미실행 상태 안내 */}
         {!auditResult && !isRunningAudit && (
           <div className="mt-3 rounded-xl border border-dashed border-slate-200 bg-slate-50/70 px-4 py-3.5 text-xs leading-relaxed text-slate-600">
             <p className="font-medium text-slate-800">
@@ -328,15 +419,13 @@ export function ResultAndCitationPane({
             <p className="mt-1">
               {vault
                 ? "상단 버튼을 클릭하면 업로드된 「교원 복무업무 처리요령」 PDF에서 정확한 조항·페이지 출처(file_citation)를 찾고, Python 코드 실행으로 일수를 교차 검산합니다."
-                : "복무요령 원문 조항 인용과 병행 예외 판정이 필요하면 상단 서고에 교육부·시도교육청 복무요령 PDF를 1회 업로드한 뒤 실행해 주세요."}
+                : "복무요령 원문 조항 인용과 교육부 vs 시도 특례 비교가 필요하면 상단 서고에 복무요령 PDF를 업로드한 뒤 실행해 주세요."}
             </p>
           </div>
         )}
 
-        {/* Stage 1 & Stage 2 결과 렌더링 */}
         {auditResult && (
           <div className={`mt-4 space-y-3 ${isAuditStale ? "opacity-65" : ""}`}>
-            {/* Stage 1 요약 & 병행 판정 */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
@@ -351,7 +440,9 @@ export function ResultAndCitationPane({
                         : "border-slate-200 bg-white text-slate-600"
                     }`}
                   >
-                    {auditResult.stage1.foundInManual ? "PDF 근거 확인됨" : "PDF 내 직접 근거 미확인"}
+                    {auditResult.stage1.foundInManual
+                      ? "PDF 근거 확인됨"
+                      : "PDF 내 직접 근거 미확인"}
                   </span>
                   <span
                     className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
@@ -359,8 +450,8 @@ export function ResultAndCitationPane({
                         ?.className ?? "border-slate-200 bg-white text-slate-700"
                     }`}
                   >
-                    {CONCURRENT_BADGE_META[auditResult.stage1.concurrentRuleStatus]?.label ??
-                      auditResult.stage1.concurrentRuleStatus}
+                    {CONCURRENT_BADGE_META[auditResult.stage1.concurrentRuleStatus]
+                      ?.label ?? auditResult.stage1.concurrentRuleStatus}
                   </span>
                 </div>
               </div>
@@ -368,6 +459,14 @@ export function ResultAndCitationPane({
               <p className="mt-2 text-xs leading-relaxed text-slate-700">
                 {auditResult.stage1.manualSummary}
               </p>
+
+              {auditResult.stage1.regionalDiffNote && (
+                <div className="mt-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-xs text-indigo-950">
+                  <strong className="font-semibold">교육부 vs 시도/학교 특례 비교: </strong>
+                  {auditResult.stage1.regionalDiffNote}
+                </div>
+              )}
+
               {auditResult.stage1.concurrentRuleReason && (
                 <p className="mt-1.5 text-xs text-slate-600">
                   <span className="font-semibold text-slate-800">병행 검토: </span>
@@ -375,7 +474,6 @@ export function ResultAndCitationPane({
                 </p>
               )}
 
-              {/* 발췌 조항 목록 */}
               {auditResult.stage1.excerpts.length > 0 && (
                 <div className="mt-3 space-y-2">
                   {auditResult.stage1.excerpts.map((ex, idx) => (
@@ -384,7 +482,10 @@ export function ResultAndCitationPane({
                       className="rounded-lg border border-slate-200 bg-white p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1 font-semibold text-teal-800">
-                        <span>{ex.heading}</span>
+                        <span>
+                          {ex.sourceScope ? `[${ex.sourceScope}] ` : ""}
+                          {ex.heading}
+                        </span>
                         <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
                           {ex.articleOrPage}
                         </span>
@@ -400,7 +501,6 @@ export function ResultAndCitationPane({
                 </div>
               )}
 
-              {/* file_citation 출처 배지 */}
               {auditResult.stage1.fileCitations.length > 0 && (
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-200 pt-2">
                   <span className="text-[11px] font-semibold text-slate-600">
@@ -424,7 +524,6 @@ export function ResultAndCitationPane({
               )}
             </div>
 
-            {/* Stage 2: Python code_execution 교차 검산 */}
             <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
@@ -466,7 +565,7 @@ export function ResultAndCitationPane({
         )}
       </section>
 
-      {/* 나이스(NEIS) 상신 사유 1클릭 복사 + 필수 증빙 체크리스트 */}
+      {/* 나이스(NEIS) 상신 사유 + 필수 증빙 + 결·보강 요약 + 출력 */}
       <section className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="flex items-center gap-1.5 text-base font-bold text-slate-900">
           <ClipboardCheck className="h-4 w-4 text-teal-700" />
@@ -486,7 +585,7 @@ export function ResultAndCitationPane({
                 <button
                   type="button"
                   onClick={() => handleCopy(draft.text, idx)}
-                  className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                  className="no-print inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
                 >
                   {copiedIdx === idx ? (
                     <>
@@ -551,8 +650,43 @@ export function ResultAndCitationPane({
           </ul>
         </div>
 
-        {/* 출력 버튼 (.hwpx / .ics) */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+        {/* 수업 결·보강 계획 요약 (입력 시 출력·인쇄에 포함) */}
+        {classCoverages.length > 0 && (
+          <div className="mt-4 border-t border-slate-100 pt-3.5">
+            <h3 className="text-xs font-semibold text-slate-700">
+              연계된 수업 결·보강 계획 ({classCoverages.length}건 · HWPX/인쇄 자동 수록)
+            </h3>
+            <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="px-2.5 py-1.5 font-semibold">일자/교시</th>
+                    <th className="px-2.5 py-1.5 font-semibold">학급·과목</th>
+                    <th className="px-2.5 py-1.5 font-semibold">조치</th>
+                    <th className="px-2.5 py-1.5 font-semibold">세부 계획</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {classCoverages.map((c) => (
+                    <tr key={c.id}>
+                      <td className="px-2.5 py-1.5 tabular-nums">
+                        {c.date} {c.period}
+                      </td>
+                      <td className="px-2.5 py-1.5">{c.classCode}</td>
+                      <td className="px-2.5 py-1.5">
+                        {COVERAGE_METHOD_LABELS[c.method]}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-slate-600">{c.planNote}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {/* 출력 버튼 (.hwpx / A4 인쇄 PDF / .ics) */}
+        <div className="no-print mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
           <button
             type="button"
             onClick={handleDownloadHwpx}
@@ -564,8 +698,17 @@ export function ResultAndCitationPane({
 
           <button
             type="button"
+            onClick={handlePrintPdf}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+          >
+            <Printer className="h-4 w-4 text-teal-700" />
+            <span>A4 인쇄/PDF</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDownloadIcs}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
           >
             <CalendarPlus className="h-4 w-4 text-teal-700" />
             <span>일정 (.ics)</span>
@@ -576,7 +719,7 @@ export function ResultAndCitationPane({
           <p
             role="status"
             aria-live="polite"
-            className="mt-2 text-xs font-medium text-teal-800"
+            className="no-print mt-2 text-xs font-medium text-teal-800"
           >
             {exportStatus}
           </p>

@@ -24,12 +24,14 @@ describe("leaveConfirmHwpxBuilder (.hwpx OWPML ZIP 구조 및 XML 유효성 검�
         manualSummary: "국가공무원 복무규정 제20조에 따라 경조사 휴가는 토·공휴일을 산입하지 않습니다.",
         concurrentRuleStatus: "not_applicable",
         concurrentRuleReason: "단독 경조사 특별휴가 적용",
+        regionalDiffNote: "시도교육청 지침에서도 교육부 표준과 동일하게 토·공휴일 제외를 적용합니다.",
         excerpts: [
           {
             articleOrPage: "제20조 / p.31",
             heading: "경조사 특별휴가 공휴일 제외 기준",
             quote: "경조사 휴가 기간 중 토요일 & 공휴일은 그 휴가일수에 산입하지 아니한다 <예외 없음>.",
             relevanceNote: "삼일절 대체공휴일(3/2) 자동 제외 적용",
+            sourceScope: "교육부 표준",
           },
         ],
         manualRequiredDocuments: ["사망진단서", "가족관계증명서"],
@@ -69,6 +71,16 @@ describe("leaveConfirmHwpxBuilder (.hwpx OWPML ZIP 구조 및 XML 유효성 검�
       calcResult,
       settings: DEFAULT_CUSTOM_RULE_SETTINGS,
       aiAudit: mockAudit,
+      classCoverages: [
+        {
+          id: "cov-1",
+          date: "2026-02-27",
+          period: "2교시",
+          classCode: "3-2 국어",
+          method: "colleague_swap",
+          planNote: "익주 목요일 4교시 교체 예정",
+        },
+      ],
       generatedAtIso: "2026-02-26T09:00:00.000Z",
     });
 
@@ -109,9 +121,12 @@ describe("leaveConfirmHwpxBuilder (.hwpx OWPML ZIP 구조 및 XML 유효성 검�
     // 3. section0.xml 내용 및 XML 이스케이프/표 구조 검증
     const sectionXml = await zip.file("Contents/section0.xml")!.async("string");
     expect(sectionXml.startsWith('<?xml version="1.0" encoding="UTF-8"')).toBe(true);
-    // 3개의 핵심 표(<hp:tbl>) 존재 확인 (요약표, 원문 조항 인용표, 증빙/나이스 사유표)
+    // 4개의 핵심 표(<hp:tbl>) 존재 확인 (요약표, 원문 조항 인용표, 증빙/나이스 사유표, 수업 결·보강 계획 표)
     const tableMatches = sectionXml.match(/<hp:tbl\b/g) ?? [];
-    expect(tableMatches.length).toBe(3);
+    expect(tableMatches.length).toBe(4);
+    expect(sectionXml).toContain("4. 수업 결·보강 계획");
+    expect(sectionXml).toContain("3-2 국어");
+    expect(sectionXml).toContain("교육부 vs 시도/학교");
 
     // A4 공문 여백(59528 x 84188, 좌우/위 5669, 아래 2835) 확인
     expect(sectionXml).toContain('width="59528" height="84188"');

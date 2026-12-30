@@ -1,5 +1,6 @@
 import { formatKoreanDate } from "../../calc/leaveRuleCalculator";
 import type {
+  ClassCoverageEntry,
   CombinedAiAuditResult,
   CustomRuleSettings,
   LeaveCalcResult,
@@ -95,14 +96,22 @@ export interface LeaveConfirmDocumentPayload {
   calcResult: LeaveCalcResult;
   settings: CustomRuleSettings;
   aiAudit?: CombinedAiAuditResult | null;
+  classCoverages?: ClassCoverageEntry[];
   generatedAtIso: string;
 }
+
+const COVERAGE_METHOD_LABELS: Record<ClassCoverageEntry["method"], string> = {
+  self_makeup: "자체 보강",
+  colleague_swap: "수업 교체",
+  substitute_teacher: "보결·강사",
+  self_study: "자율·대체과제",
+};
 
 export function buildLeaveSectionXml(payload: LeaveConfirmDocumentPayload): string {
   paraIdSeq = 100;
   tblIdSeq = 2000000;
 
-  const { calcResult, settings, aiAudit, generatedAtIso } = payload;
+  const { calcResult, settings, aiAudit, classCoverages = [], generatedAtIso } = payload;
   const generatedDate = generatedAtIso.slice(0, 10);
 
   const holidaySummaryText =
@@ -183,10 +192,20 @@ export function buildLeaveSectionXml(payload: LeaveConfirmDocumentPayload): stri
     for (const excerpt of aiAudit.stage1.excerpts) {
       citationRows.push({
         cells: [
-          { text: `${excerpt.articleOrPage}\n${excerpt.heading}` },
+          {
+            text: `${excerpt.sourceScope ? `[${excerpt.sourceScope}]\n` : ""}${excerpt.articleOrPage}\n${excerpt.heading}`,
+          },
           {
             text: `「${excerpt.quote}」\n▶ 적용 해석: ${excerpt.relevanceNote}`,
           },
+        ],
+      });
+    }
+    if (aiAudit.stage1.regionalDiffNote) {
+      citationRows.push({
+        cells: [
+          { text: "교육부 vs 시도/학교\n규정 차이 비교", isHeader: true },
+          { text: aiAudit.stage1.regionalDiffNote },
         ],
       });
     }
@@ -272,6 +291,33 @@ export function buildLeaveSectionXml(payload: LeaveConfirmDocumentPayload): stri
           .join("\n")
       : "";
 
+  // ④ 수업 결·보강 계획 표 (입력된 항목이 있을 때 자동 수록)
+  const coverageBlocks: string[] = [];
+  if (classCoverages.length > 0) {
+    const coverageRows: HwpxTableRow[] = [
+      {
+        cells: [
+          { text: "일자 / 교시", isHeader: true },
+          { text: "학급·과목(익명)", isHeader: true },
+          { text: "조치 유형", isHeader: true },
+          { text: "결·보강 세부 계획", isHeader: true },
+        ],
+      },
+      ...classCoverages.map((cov) => ({
+        cells: [
+          { text: `${cov.date}\n${cov.period}` },
+          { text: cov.classCode || "-" },
+          { text: COVERAGE_METHOD_LABELS[cov.method] ?? cov.method },
+          { text: cov.planNote || "-" },
+        ],
+      })),
+    ];
+    coverageBlocks.push(
+      buildParagraph("4. 수업 결·보강 계획 (익명 메모)", 2, 2),
+      buildTableParagraph([10500, 10500, 8200, 18990], coverageRows)
+    );
+  }
+
   const bodyBlocks = [
     // 첫 문단에 A4 공문 여백 secPr 포함 (위 20mm=5669, 아래 10mm=2835, 좌우 20mm=5669)
     `  <hp:p id="1" paraPrIDRef="1" styleIDRef="0" pageBreak="0" columnBreak="0" merged="0">
@@ -299,6 +345,7 @@ export function buildLeaveSectionXml(payload: LeaveConfirmDocumentPayload): stri
     buildTableParagraph([13500, 34690], citationRows),
     buildParagraph("3. 필수 증빙 체크리스트 및 나이스(NEIS) 상신 사유 예시", 2, 2),
     buildTableParagraph([13500, 34690], checklistAndDraftRows),
+    ...coverageBlocks,
     buildParagraph(
       "※ 안내: 본 확인서는 교원 복무 상신 사전 검토 참고용 문서입니다. 복무 규정은 시도교육청별 세부 지침 및 법령 개정에 따라 달라질 수 있으므로, 나이스 최종 상신 전 반드시 소속 학교 결재권자(교감·교장) 및 복무담당자의 확인을 받으시기 바랍니다.",
       0,

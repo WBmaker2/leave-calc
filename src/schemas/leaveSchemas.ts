@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /**
  * Stage 1: file_search 단독 호출용 JSON Schema (Gemini Interactions API response_format)
- * - 복무업무 처리요령 PDF에서 원문 조항, 병행 가능 여부, 필수 증빙 서류 추출
+ * - 복무업무 처리요령 PDF(교육부 표준 / 시도교육청 / 학교 규정)에서 원문 조항, 병행 가능 여부, 지역 특례 차이, 필수 증빙 추출
  */
 export const stage1ManualCitationJsonSchema = {
   type: "object",
@@ -23,6 +23,11 @@ export const stage1ManualCitationJsonSchema = {
     concurrentRuleReason: {
       type: "string",
       description: "병행 가능/제한/불가 판단의 원문 근거 설명",
+    },
+    regionalDiffNote: {
+      type: "string",
+      description:
+        "교육부 표준 복무요령과 시도교육청/학교 규정이 함께 색인된 경우 차이점·특례 요약 (단일 문서이면 빈 문자열)",
     },
     excerpts: {
       type: "array",
@@ -45,6 +50,10 @@ export const stage1ManualCitationJsonSchema = {
           relevanceNote: {
             type: "string",
             description: "현재 질의 상황에 적용되는 해석 포인트",
+          },
+          sourceScope: {
+            type: "string",
+            description: "출처 문서 구분 (예: 교육부 표준, 시도교육청 지침, 학교 규정)",
           },
         },
         required: ["articleOrPage", "heading", "quote", "relevanceNote"],
@@ -77,6 +86,7 @@ export const stage1ManualZodSchema = z.object({
     "unverified",
   ]),
   concurrentRuleReason: z.string(),
+  regionalDiffNote: z.string().optional().default(""),
   excerpts: z
     .array(
       z.object({
@@ -84,6 +94,7 @@ export const stage1ManualZodSchema = z.object({
         heading: z.string(),
         quote: z.string(),
         relevanceNote: z.string(),
+        sourceScope: z.string().optional(),
       })
     )
     .default([]),
@@ -92,7 +103,6 @@ export const stage1ManualZodSchema = z.object({
 
 /**
  * Stage 2: code_execution 단독 호출용 JSON Schema
- * - Layer 1 로컬 계산 결과와 Stage 1 근거 조항을 Python 코드 실행으로 교차 검산하고 나이스 상신 사유 2종 생성
  */
 export const stage2AuditJsonSchema = {
   type: "object",

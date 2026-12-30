@@ -3,7 +3,10 @@ export type LeaveCategory =
   | "family_event"
   | "maternity"
   | "childcare_maternal_time"
-  | "sick_official";
+  | "sick_official"
+  | "family_care"
+  | "special_maternal"
+  | "article41_training";
 
 export type FamilyEventCode =
   | "self_marriage"
@@ -21,10 +24,22 @@ export type TimeLeaveSubtype = "childcare" | "maternal_protection";
 
 export type SickOfficialSubtype = "general_sick" | "official_sick" | "official_leave";
 
+export type SpecialMaternalSubtype =
+  | "prenatal_checkup"
+  | "infertility"
+  | "miscarriage";
+
+export type InfertilityMethod =
+  | "artificial_insemination"
+  | "ivf_fresh"
+  | "ivf_frozen";
+
+export type ManualDocumentScope = "moe" | "regional" | "school";
+
 export interface CustomRuleSettings {
   /** 시도교육청 기준명 (예: 교육부 표준 / 서울 / 경기) */
   regionName: string;
-  /** 배우자 출산 휴가 일수 (기본 20일, 개정 전 10일 등 커스텀 가능) */
+  /** 배우자 출산 휴가 일수 (기본 20일, 다태아 25일, 개정 전 10일 등 커스텀 가능) */
   spouseBirthDays: number;
   /** 일반병가 진단서 필수 누계 기준일 (기본 6일 초과) */
   sickCertificateThresholdDays: number;
@@ -32,6 +47,8 @@ export interface CustomRuleSettings {
   sickHolidayIncludeThresholdDays: number;
   /** 추가 학교 휴업일/개교기념일 (YYYY-MM-DD 배열) */
   extraHolidays: string[];
+  /** 추가 휴업일 메모(date -> label) */
+  extraHolidayLabels?: Record<string, string>;
 }
 
 export interface AnnualLeaveInput {
@@ -39,14 +56,22 @@ export interface AnnualLeaveInput {
   serviceBracketId: string;
   /** 당해 연도 휴직(또는 미근무) 월수 (0~12) */
   leaveOfAbsenceMonths: number;
+  /** 육아휴직·출산전후휴가·공무상질병휴직 등 법령상 근무기간 산입 특례 적용 여부 */
+  exemptAbsenceApplied?: boolean;
+  /** 방학(휴업일) 중 연가 여부 (교원 수업일 연가 사유 안내용) */
+  isSchoolVacation?: boolean;
   /** 기사용 연가 일수 */
   usedDaysThisYear: number;
   /** 신청 시작일 (YYYY-MM-DD) */
   startDate: string;
   /** 신청 일수 (근무일 기준) */
   requestedDays: number;
-  /** 반일(조퇴/지각) 여부 참고 */
-  isHalfDay?: boolean;
+}
+
+export interface SpouseBirthSplitSegment {
+  id: string;
+  startDate: string;
+  days: number;
 }
 
 export interface FamilyEventInput {
@@ -57,6 +82,12 @@ export interface FamilyEventInput {
   remoteExtraDays: number;
   /** 커스텀 일수 오버라이드 (선택) */
   customDaysOverride?: number;
+  /** 배우자 출산 120일 내 최대 3회 분할 사용 모드 */
+  spouseBirthSplitMode?: boolean;
+  /** 배우자 출산일 (120일 기한 기준) */
+  spouseBirthDeliveryDate?: string;
+  /** 분할 구간 목록 (최대 3회) */
+  spouseBirthSplits?: SpouseBirthSplitSegment[];
 }
 
 export interface MaternityLeaveInput {
@@ -99,6 +130,43 @@ export interface SickOfficialInput {
   officialLeaveReason?: string;
 }
 
+export interface FamilyCareInput {
+  startDate: string;
+  requestedDays: number;
+  usedPaidDaysThisYear: number;
+  usedTotalDaysThisYear: number;
+  /** 미성년/취학 자녀 수 (2명 이상이면 유급 +1일 = 3일) */
+  childrenCount: number;
+  /** 한부모 또는 장애아동 해당 여부 (유급 3일) */
+  isSingleParentOrDisabledChild: boolean;
+  /** 돌봄 사유 */
+  careReason: "child_school_event" | "child_medical_care" | "family_care";
+}
+
+export interface SpecialMaternalInput {
+  subtype: SpecialMaternalSubtype;
+  startDate: string;
+  /** 임신검진휴가 신청일수 (총 10일 한도) */
+  requestedDays: number;
+  /** 임신검진휴가 기사용 일수 */
+  usedPrenatalCheckupDays: number;
+  /** 난임치료시술 방식 */
+  infertilityMethod: InfertilityMethod;
+  /** 유산·사산 임신 주수 */
+  miscarriageWeeks: number;
+}
+
+export interface Article41TrainingInput {
+  startDate: string;
+  requestedDays: number;
+  /** 방학/휴업일 기간 해당 여부 */
+  isVacationPeriod: boolean;
+  /** 연수 유형 */
+  trainingType: "self_research" | "institution_training" | "graduate_study";
+  /** 국외 연수 여부 */
+  isOverseas: boolean;
+}
+
 export interface LeaveSimulationInput {
   category: LeaveCategory;
   annual: AnnualLeaveInput;
@@ -106,8 +174,20 @@ export interface LeaveSimulationInput {
   maternity: MaternityLeaveInput;
   childcareTime: ChildcareMaternalTimeInput;
   sickOfficial: SickOfficialInput;
+  familyCare: FamilyCareInput;
+  specialMaternal: SpecialMaternalInput;
+  article41: Article41TrainingInput;
   /** 사용자 추가 질의 (익명 상황만 입력) */
   customQuestion?: string;
+}
+
+export interface ClassCoverageEntry {
+  id: string;
+  date: string;
+  period: string; // 예: "2교시"
+  classCode: string; // 익명 코드 예: "3-2 국어"
+  method: "self_makeup" | "colleague_swap" | "substitute_teacher" | "self_study";
+  planNote: string; // 익명 계획 예: "4/15 5교시 보강 예정"
 }
 
 export type CalendarDayKind =
@@ -177,20 +257,27 @@ export interface LeaveCalcResult {
   entitledAnnualDays?: number;
   /** 잔여 연가 (연가 특화) */
   remainingAnnualDays?: number;
+  /** 유급 가족돌봄 적용일 (가족돌봄 특화) */
+  paidFamilyCareDays?: number;
+  /** 무급 가족돌봄 적용일 (가족돌봄 특화) */
+  unpaidFamilyCareDays?: number;
 }
 
-/** Gemini File Search Store 메타데이터 */
+/** Gemini File Search Store 메타데이터 (다중 문서 스코프 지원) */
+export interface ManualVaultFileItem {
+  id: string;
+  fileName: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  scope: ManualDocumentScope;
+  documentName?: string;
+}
+
 export interface ManualVaultRecord {
   storeName: string; // e.g., fileSearchStores/xxx
   displayName: string;
   regionTag: string;
-  files: Array<{
-    id: string;
-    fileName: string;
-    sizeBytes: number;
-    uploadedAt: string;
-    documentName?: string;
-  }>;
+  files: ManualVaultFileItem[];
   updatedAt: string;
 }
 
@@ -200,6 +287,7 @@ export interface ManualCitationExcerpt {
   heading: string;
   quote: string;
   relevanceNote: string;
+  sourceScope?: string;
 }
 
 export interface FileSearchAnnotationCitation {
@@ -214,6 +302,7 @@ export interface Stage1ManualResult {
   manualSummary: string;
   concurrentRuleStatus: "allowed" | "restricted" | "prohibited" | "not_applicable" | "unverified";
   concurrentRuleReason: string;
+  regionalDiffNote?: string;
   excerpts: ManualCitationExcerpt[];
   manualRequiredDocuments: string[];
   fileCitations: FileSearchAnnotationCitation[];
@@ -244,4 +333,15 @@ export interface CombinedAiAuditResult {
   stage2: Stage2AuditResult;
   generatedAt: string;
   modelUsed: string;
+}
+
+/** IndexedDB 검토 이력 스냅샷 (익명, 최대 30건 보관) */
+export interface AuditHistoryEntry {
+  id: string;
+  savedAt: string;
+  regionName: string;
+  input: LeaveSimulationInput;
+  calcResult: LeaveCalcResult;
+  aiAudit?: CombinedAiAuditResult | null;
+  classCoverages?: ClassCoverageEntry[];
 }

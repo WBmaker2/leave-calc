@@ -3,20 +3,25 @@ import {
   ANNUAL_LEAVE_SERVICE_BRACKETS,
   DEFAULT_CUSTOM_RULE_SETTINGS,
   FAMILY_EVENT_RULES,
+  getMiscarriageDaysByWeeks,
+  INFERTILITY_METHOD_RULES,
   MATERNITY_RULES,
 } from "../../constants/leaveRuleTables";
 import type {
   AnnualLeaveInput,
+  Article41TrainingInput,
   CalcMetric,
   CalcWarning,
   CalendarMarkedDay,
   ChildcareMaternalTimeInput,
   CustomRuleSettings,
+  FamilyCareInput,
   FamilyEventInput,
   LeaveCalcResult,
   LeaveSimulationInput,
   MaternityLeaveInput,
   SickOfficialInput,
+  SpecialMaternalInput,
 } from "../../types/leaveCalc";
 
 const DAY_NAMES_KO = ["일", "월", "화", "수", "목", "금", "토"] as const;
@@ -92,12 +97,12 @@ interface BusinessSpanSummary {
 
 /**
  * 토·일·공휴일을 제외한 영업일 기준 N일 휴가 산정
- * (시작일이 주말·공휴일이어도 기간 내 휴일은 자동 건너뛰어 N근무일 확보)
  */
 export function computeBusinessDaysSpan(
   startDate: string,
   businessDays: number,
-  extraHolidays: string[] = []
+  extraHolidays: string[] = [],
+  extraLabels?: Record<string, string>
 ): BusinessSpanSummary {
   const safeDays = Math.max(1, Math.floor(businessDays));
   let cursor = startDate;
@@ -109,7 +114,11 @@ export function computeBusinessDaysSpan(
   const markedDays: CalendarMarkedDay[] = [];
 
   while (counted < safeDays) {
-    const holidayName = getHolidayName(cursor, extraHolidays);
+    const rawHoliday = getHolidayName(cursor, extraHolidays);
+    const holidayName =
+      rawHoliday === "학교 지정 휴업일" && extraLabels?.[cursor]
+        ? extraLabels[cursor]
+        : rawHoliday;
     const weekend = isWeekend(cursor);
 
     if (holidayName) {
@@ -155,7 +164,8 @@ export function computeCalendarDaysSpan(
   startDate: string,
   calendarDays: number,
   extraHolidays: string[] = [],
-  deliveryDate?: string
+  deliveryDate?: string,
+  extraLabels?: Record<string, string>
 ): BusinessSpanSummary {
   const safeDays = Math.max(1, Math.floor(calendarDays));
   const endDate = addDays(startDate, safeDays - 1);
@@ -165,7 +175,11 @@ export function computeCalendarDaysSpan(
 
   for (let i = 0; i < safeDays; i += 1) {
     const cur = addDays(startDate, i);
-    const holidayName = getHolidayName(cur, extraHolidays);
+    const rawHoliday = getHolidayName(cur, extraHolidays);
+    const holidayName =
+      rawHoliday === "학교 지정 휴업일" && extraLabels?.[cur]
+        ? extraLabels[cur]
+        : rawHoliday;
     const weekend = isWeekend(cur);
 
     if (deliveryDate && cur === deliveryDate) {
@@ -201,7 +215,7 @@ export function computeCalendarDaysSpan(
 
 /**
  * 1. 연가 & 휴직 복직 비례 연가 계산기
- * - 휴직/미근무 월수 비례식: (12 - 휴직월수) / 12 × 재직기간별 기본연가 (소수 첫째 자리 반올림)
+ * - 휴직/미근무 월수 비례식 + 육아휴직·출산전후휴가 등 법령상 근무기간 산입 특례 지원
  */
 export function calculateAnnualLeave(
   input: AnnualLeaveInput,
@@ -212,18 +226,21 @@ export function calculateAnnualLeave(
     ANNUAL_LEAVE_SERVICE_BRACKETS[ANNUAL_LEAVE_SERVICE_BRACKETS.length - 1];
 
   const clampedAbsenceMonths = Math.max(0, Math.min(12, input.leaveOfAbsenceMonths));
-  const activeMonths = 12 - clampedAbsenceMonths;
+  const exemptApplied = !!input.exemptAbsenceApplied && clampedAbsenceMonths > 0;
+  const effectiveAbsenceMonths = exemptApplied ? 0 : clampedAbsenceMonths;
+  const activeMonths = 12 - effectiveAbsenceMonths;
   const rawProRated = (activeMonths / 12) * bracket.baseDays;
   const entitledDays = Math.round(rawProRated);
   const usedDays = Math.max(0, input.usedDaysThisYear);
   const requestedDays = Math.max(1, input.requestedDays);
   const remainingBefore = Math.max(0, entitledDays - usedDays);
-  const remainingAfter = entitledDays - usedDays - requestedDays;
+  const remainingAfter = Number((entitledDays - usedDays - requestedDays).toFixed(2));
 
   const span = computeBusinessDaysSpan(
     input.startDate,
     requestedDays,
-    settings.extraHolidays
+    settings.extraHolidays,
+    settings.extraHolidayLabels
   );
 
   const warnings: CalcWarning[] = [];
@@ -231,14 +248,28 @@ export function calculateAnnualLeave(
     warnings.push({
       level: "critical",
       title: `당해 연도 잔여 연가 ${Math.abs(remainingAfter)}일 초과`,
-      detail: `비례 산정 연가(${entitledDays}일)에서 기사용(${usedDays}일)을 제외한 잔여 연가는 ${remainingBefore}일입니다. 초과분은 다음 연도 연가 당겨쓰기 가능 여부 또는 무단결근 방지 조치를 교감·복무담당자와 확인하세요.`,
+      detail: `부여 연가(${entitledDays}일)에서 기사용(${usedDays}일)을 제외한 잔여 연가는 ${remainingBefore}일입니다. 초과분은 연가 당겨쓰기 가능 여부 또는 복무 조정 방안을 교감·복무담당자와 확인하세요.`,
     });
   }
-  if (clampedAbsenceMonths > 0) {
+  if (exemptApplied) {
+    warnings.push({
+      level: "info",
+      title: "법령상 직무 종사 기간 산입 특례 적용 (비례 차감 면제)",
+      detail: `출산전후휴가·공무상질병휴직·법령상 육아휴직 산입 특례 해당 시 휴직 ${clampedAbsenceMonths}개월을 미근무 기간에서 제외하여 기본 연가 ${bracket.baseDays}일 전액이 산정됩니다. 해당 특례 충족 여부는 나이스 복무담당자와 최종 확인하세요.`,
+    });
+  } else if (clampedAbsenceMonths > 0) {
     warnings.push({
       level: "info",
       title: "휴직·복직 비례 연가 산정 적용",
-      detail: `사실상 직무에 종사하지 않은 기간(${clampedAbsenceMonths}개월)을 제외한 ${activeMonths}개월 기준 월할 계산(${rawProRated.toFixed(2)}일 → 소수 첫째 자리 반올림 ${entitledDays}일)이 적용되었습니다. 육아휴직·공무상질병휴직 등 법령상 근무기간 산입 예외 해당 여부는 복무요령 원문을 확인하세요.`,
+      detail: `사실상 직무에 종사하지 않은 기간(${clampedAbsenceMonths}개월)을 제외한 ${activeMonths}개월 기준 월할 계산(${rawProRated.toFixed(2)}일 → 소수 첫째 자리 반올림 ${entitledDays}일)이 적용되었습니다.`,
+    });
+  }
+  if (!input.isSchoolVacation) {
+    warnings.push({
+      level: "info",
+      title: "수업일 중 교원 연가 사용 유의",
+      detail:
+        "「교원휴가에 관한 예규」상 교원 연가는 방학(휴업일) 중 사용이 원칙이며, 수업일 중 사용 시에는 본인·가족의 치료, 경조사, 천재지변 등 특별한 사유와 수업 결·보강 계획이 필요합니다.",
     });
   }
   if (!isBusinessDay(input.startDate, settings.extraHolidays)) {
@@ -254,7 +285,9 @@ export function calculateAnnualLeave(
       label: "올해 부여 연가",
       value: `${entitledDays}일`,
       emphasis: "primary",
-      hint: `기본 ${bracket.baseDays}일 × (${activeMonths}/12)`,
+      hint: exemptApplied
+        ? `특례 적용 (기본 ${bracket.baseDays}일 전액)`
+        : `기본 ${bracket.baseDays}일 × (${activeMonths}/12)`,
     },
     {
       label: "신청 후 잔여 연가",
@@ -272,18 +305,23 @@ export function calculateAnnualLeave(
 
   const formulaBreakdown = [
     `재직기간 기준(${bracket.label}): 기본 연가 ${bracket.baseDays}일`,
-    clampedAbsenceMonths > 0
+    exemptApplied
+      ? `법령상 산입 특례 적용: 휴직 ${clampedAbsenceMonths}개월 차감 면제 → ${entitledDays}일`
+      : clampedAbsenceMonths > 0
       ? `월할 비례 계산: (12 - ${clampedAbsenceMonths}) ÷ 12 × ${bracket.baseDays} = ${rawProRated.toFixed(2)}일 → 반올림 ${entitledDays}일`
       : `휴직·미근무 기간 없음: 기본 연가 ${entitledDays}일 전액 부여`,
     `잔여 연가 산정: ${entitledDays}일 - 기사용 ${usedDays}일 - 신청 ${requestedDays}일 = ${remainingAfter}일`,
-    `기간 산정(주말·공휴일 제외): ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)} (실제 근무일 ${requestedDays}일, 제외 휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일)`,
+    `기간 산정(${input.isSchoolVacation ? "방학/휴업일" : "수업일"} · 주말·공휴일 제외): ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)} (${requestedDays}근무일, 제외 휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일)`,
   ];
 
   return {
     category: "annual",
     categoryLabel: "연가 & 복직 비례 연가",
-    subtypeLabel:
-      clampedAbsenceMonths > 0 ? `${bracket.label} · 휴직 ${clampedAbsenceMonths}개월 비례` : bracket.label,
+    subtypeLabel: exemptApplied
+      ? `${bracket.label} · 휴직 산입 특례`
+      : clampedAbsenceMonths > 0
+      ? `${bracket.label} · 휴직 ${clampedAbsenceMonths}개월 비례`
+      : bracket.label,
     startDate: span.effectiveStartDate,
     endDate: span.endDate,
     returnToWorkDate: span.returnToWorkDate,
@@ -296,29 +334,33 @@ export function calculateAnnualLeave(
     metrics,
     formulaBreakdown,
     warnings,
-    requiredDocuments: [
-      "별도 증빙 서류 불필요 (교원 수업 결·보강 계획 사전 확인)",
-      "수업일 중 연가 사용 시 나이스 상신 사유 및 수업 대체 방안 기재 권장",
-    ],
+    requiredDocuments: input.isSchoolVacation
+      ? ["별도 증빙 서류 불필요 (방학 중 연가 사용)"]
+      : [
+          "수업일 중 연가 사유 확인 (교원휴가 예규상 특별 사유 기재 권장)",
+          "수업 결·보강 계획 사전 수립 및 교무실 협의",
+        ],
     offlineNeisDrafts: [
       {
         label: "표준 간결형",
-        text: `개인 사정으로 인한 연가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일 / 수업 결보강 조치 완료)`,
+        text: input.isSchoolVacation
+          ? `휴업일(방학) 중 개인 사정으로 인한 연가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일)`
+          : `개인 사정으로 인한 연가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일 / 수업 결보강 조치 완료)`,
       },
       {
-        label: "복직·가사 사유 상세형",
+        label: "복직·사유 상세형",
         text: `가사 정리 및 개인 용무로 연가를 신청합니다. (기간: ${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일 / 잔여연가 확인 및 수업·업무 인계 완료)`,
       },
     ],
     markedDays: span.markedDays,
-    anonymousScenarioSummary: `복무유형: 연가(재직기간 ${bracket.label}, 당해연도 휴직 ${clampedAbsenceMonths}개월, 비례산정 ${entitledDays}일, 기사용 ${usedDays}일, 시작일 ${input.startDate}, 신청 ${requestedDays}일, 종료일 ${span.endDate})`,
+    anonymousScenarioSummary: `복무유형: 연가(재직기간 ${bracket.label}, 휴직 ${clampedAbsenceMonths}개월, 산입특례:${exemptApplied ? "적용" : "미적용"}, ${input.isSchoolVacation ? "방학중" : "수업일중"}, 부여 ${entitledDays}일, 기사용 ${usedDays}일, 시작일 ${input.startDate}, 신청 ${requestedDays}일, 종료일 ${span.endDate})`,
     entitledAnnualDays: entitledDays,
     remainingAnnualDays: remainingAfter,
   };
 }
 
 /**
- * 2. 경조사 특별휴가 계산기 (토·일·공휴일 제외)
+ * 2. 경조사 특별휴가 계산기 (토·일·공휴일 제외 + 배우자 출산 120일 내 최대 3회 분할 시뮬레이션)
  */
 export function calculateFamilyEventLeave(
   input: FamilyEventInput,
@@ -332,13 +374,159 @@ export function calculateFamilyEventLeave(
       ? settings.spouseBirthDays
       : rule.defaultDays;
 
+  // 배우자 출산 분할 사용 모드
+  if (
+    input.eventCode === "spouse_birth" &&
+    input.spouseBirthSplitMode &&
+    input.spouseBirthSplits &&
+    input.spouseBirthSplits.length > 0
+  ) {
+    const validSplits = input.spouseBirthSplits
+      .slice(0, 3)
+      .filter((s) => s.startDate && s.days > 0);
+    const deliveryDate = input.spouseBirthDeliveryDate || validSplits[0]?.startDate || input.startDate;
+    const deadlineDate = addDays(deliveryDate, 120);
+
+    const markedMap = new Map<string, CalendarMarkedDay>();
+    const allHolidays: Array<{ date: string; name: string; counted: boolean }> = [];
+    let totalWeekendExcluded = 0;
+    let totalUsedSplitDays = 0;
+    const segmentLines: string[] = [];
+    const warnings: CalcWarning[] = [];
+
+    let earliestStart = validSplits[0]?.startDate ?? input.startDate;
+    let latestEnd = earliestStart;
+
+    validSplits.forEach((seg, idx) => {
+      const segSpan = computeBusinessDaysSpan(
+        seg.startDate,
+        seg.days,
+        settings.extraHolidays,
+        settings.extraHolidayLabels
+      );
+      totalUsedSplitDays += seg.days;
+      totalWeekendExcluded += segSpan.weekendDaysCount;
+      if (segSpan.effectiveStartDate < earliestStart) earliestStart = segSpan.effectiveStartDate;
+      if (segSpan.endDate > latestEnd) latestEnd = segSpan.endDate;
+
+      for (const h of segSpan.holidaysInRange) {
+        if (!allHolidays.some((x) => x.date === h.date)) allHolidays.push(h);
+      }
+      for (const m of segSpan.markedDays) {
+        if (m.kind === "return_date") continue;
+        markedMap.set(m.date, {
+          ...m,
+          label: m.kind === "leave_applied" ? `${idx + 1}차` : m.label,
+        });
+      }
+
+      segmentLines.push(
+        `${idx + 1}차 분할(${seg.days}일): ${formatKoreanDate(segSpan.effectiveStartDate)} ~ ${formatKoreanDate(segSpan.endDate)}`
+      );
+
+      if (segSpan.endDate > deadlineDate) {
+        warnings.push({
+          level: "critical",
+          title: `${idx + 1}차 분할 종료일이 출산일로부터 120일 기한(${formatKoreanDate(deadlineDate)}) 초과`,
+          detail: `배우자 출산휴가는 출산일(${formatKoreanDate(deliveryDate)})로부터 120일 이내에 사용을 개시/완료해야 합니다(세부 기산 기준은 복무요령 원문 확인).`,
+        });
+      }
+    });
+
+    markedMap.set(deliveryDate, {
+      date: deliveryDate,
+      kind: "delivery_date",
+      label: "출산일",
+    });
+    const finalReturnDate = nextBusinessDay(latestEnd, settings.extraHolidays);
+    markedMap.set(finalReturnDate, {
+      date: finalReturnDate,
+      kind: "return_date",
+      label: "최종 복귀",
+    });
+
+    const remainingDays = baseDays - totalUsedSplitDays;
+    if (remainingDays < 0) {
+      warnings.push({
+        level: "critical",
+        title: `배우자 출산휴가 법정 한도(${baseDays}일) ${Math.abs(remainingDays)}일 초과`,
+        detail: `1~${validSplits.length}차 분할 합계가 ${totalUsedSplitDays}일로 설정 기준(${baseDays}일)을 초과했습니다.`,
+      });
+    } else {
+      warnings.push({
+        level: "info",
+        title: `배우자 출산휴가 ${validSplits.length}회 분할 계산 완료 (잔여 ${remainingDays}일)`,
+        detail: `출산일(${formatKoreanDate(deliveryDate)})로부터 120일 기한(${formatKoreanDate(deadlineDate)}) 이내 최대 3회까지 분할 사용 가능합니다.`,
+      });
+    }
+
+    return {
+      category: "family_event",
+      categoryLabel: "경조사 특별휴가 (배우자 출산 분할)",
+      subtypeLabel: `배우자 출산 ${validSplits.length}회 분할 (기준 ${baseDays}일)`,
+      startDate: earliestStart,
+      endDate: latestEnd,
+      returnToWorkDate: finalReturnDate,
+      appliedDays: totalUsedSplitDays,
+      calendarSpanDays: diffCalendarDaysInclusive(earliestStart, latestEnd),
+      holidayRuleMode: "excluded",
+      holidayRuleLabel: "토·일·공휴일 제외 (120일 내 최대 3회 분할)",
+      holidaysInRange: allHolidays,
+      weekendDaysCount: totalWeekendExcluded,
+      metrics: [
+        {
+          label: "분할 합산 사용일",
+          value: `${totalUsedSplitDays}일 / ${baseDays}일`,
+          emphasis: remainingDays < 0 ? "danger" : "primary",
+          hint: `잔여 ${remainingDays}일 (${validSplits.length}/3회 사용)`,
+        },
+        {
+          label: "120일 사용 기한",
+          value: formatKoreanDate(deadlineDate),
+          emphasis: latestEnd > deadlineDate ? "danger" : "neutral",
+          hint: `출산일 ${formatKoreanDate(deliveryDate)} 기준`,
+        },
+        {
+          label: "최종 종료일",
+          value: formatKoreanDate(latestEnd),
+          emphasis: "neutral",
+          hint: `최종 복귀: ${formatKoreanDate(finalReturnDate)}`,
+        },
+      ],
+      formulaBreakdown: [
+        `기준: 배우자 출산휴가 총 ${baseDays}일 (출산일 ${formatKoreanDate(deliveryDate)}, 120일 기한 ${formatKoreanDate(deadlineDate)})`,
+        ...segmentLines,
+        `분할 합계: ${totalUsedSplitDays}일 사용 / 잔여 ${remainingDays}일 (토·공휴일 자동 제외)`,
+      ],
+      warnings,
+      requiredDocuments: [
+        ...rule.requiredDocs,
+        "분할 신청 시 각 회차별 나이스 상신(최초 회차에 출생증빙 첨부)",
+      ],
+      offlineNeisDrafts: [
+        {
+          label: "표준 분할 상신형",
+          text: `배우자 출산 경조사 특별휴가 분할 신청 (${segmentLines.join(" / ")}, 총 ${totalUsedSplitDays}일, 토·공휴일 제외)`,
+        },
+        {
+          label: "상세 확인형",
+          text: `배우자 출산(${formatKoreanDate(deliveryDate)})에 따라 출산일로부터 120일 이내 분할 사용(${validSplits.length}회차 합계 ${totalUsedSplitDays}일/${baseDays}일)으로 경조사 특별휴가를 신청합니다.`,
+        },
+      ],
+      markedDays: Array.from(markedMap.values()),
+      anonymousScenarioSummary: `복무유형: 배우자 출산휴가 분할 사용(기준 ${baseDays}일, 출산일 ${deliveryDate}, 120일 기한 ${deadlineDate}, ${segmentLines.join(", ")}, 합계 ${totalUsedSplitDays}일, 잔여 ${remainingDays}일)`,
+    };
+  }
+
+  // 일반 경조사 단일 연속 구간 계산
   const remoteExtra = Math.max(0, Math.min(2, input.remoteExtraDays));
   const totalDays = baseDays + remoteExtra;
 
   const span = computeBusinessDaysSpan(
     input.startDate,
     totalDays,
-    settings.extraHolidays
+    settings.extraHolidays,
+    settings.extraHolidayLabels
   );
 
   const warnings: CalcWarning[] = [];
@@ -353,7 +541,7 @@ export function calculateFamilyEventLeave(
     warnings.push({
       level: "info",
       title: `배우자 출산휴가 기준 일수 (${baseDays}일) 적용 중`,
-      detail: `현재 설정 기준은 ${baseDays}일입니다. 시도교육청별 시행 시기 또는 다태아(25일) 해당 여부에 따라 우측 상단 '기준 설정'에서 일수를 변경할 수 있습니다.`,
+      detail: `현재 설정 기준은 ${baseDays}일입니다. '분할 사용 계산(최대 3회)' 스위치를 켜면 120일 이내 분할 일정을 함께 검증할 수 있습니다.`,
     });
   }
   if (remoteExtra > 0) {
@@ -430,7 +618,7 @@ export function calculateFamilyEventLeave(
 }
 
 /**
- * 3. 출산전후휴가 계산기 (90일 / 120일 / 100일 연속 역일 계산 + 출산 후 45/60일 보장 검증)
+ * 3. 출산전후휴가 계산기 (90일 / 120일 / 100일 연속 역일)
  */
 export function calculateMaternityLeave(
   input: MaternityLeaveInput,
@@ -441,10 +629,10 @@ export function calculateMaternityLeave(
     input.startDate,
     rule.totalDays,
     settings.extraHolidays,
-    input.expectedDeliveryDate
+    input.expectedDeliveryDate,
+    settings.extraHolidayLabels
   );
 
-  // 출산 전 일수 (시작일 ~ 출산 예정일 당일 포함 여부: 출산일 당일은 통상 출산 전 또는 출산일로 보며, 출산 후 확보일수는 출산 예정일 익일부터 종료일까지로 보수적 검증)
   const startDt = parseIsoDate(input.startDate);
   const deliveryDt = parseIsoDate(input.expectedDeliveryDate);
   const endDt = parseIsoDate(span.endDate);
@@ -452,7 +640,6 @@ export function calculateMaternityLeave(
 
   const preDeliveryDays = Math.round((deliveryDt.getTime() - startDt.getTime()) / msPerDay);
   const postDeliveryDays = Math.round((endDt.getTime() - deliveryDt.getTime()) / msPerDay);
-  // 최소 출산 후 일수 확보를 위한 가장 빠른 권장 시작일 = 출산예정일 - (총일수 - 최소출산후일수 - 1)
   const maxPreDaysAllowed = rule.totalDays - rule.minPostDeliveryDays - 1;
   const earliestRecommendedStart = addDays(input.expectedDeliveryDate, -maxPreDaysAllowed);
 
@@ -562,7 +749,8 @@ export function calculateChildcareMaternalTime(
   const span = computeBusinessDaysSpan(
     input.startDate,
     requestedDays,
-    settings.extraHolidays
+    settings.extraHolidays,
+    settings.extraHolidayLabels
   );
 
   const patternLabelMap = {
@@ -574,7 +762,6 @@ export function calculateChildcareMaternalTime(
 
   const warnings: CalcWarning[] = [];
 
-  // 자녀 연령 검증 (육아시간: 만 8세 이하 또는 초2 이하, 36개월 한도)
   let remainingMonthsNote = "";
   if (isChildcare) {
     const usedMonths = Math.max(0, Math.min(36, input.usedChildcareMonths ?? 0));
@@ -615,7 +802,6 @@ export function calculateChildcareMaternalTime(
     });
   }
 
-  // 병행 사용 예외 경고
   if (input.concurrentCheck === "overtime") {
     warnings.push({
       level: "critical",
@@ -695,9 +881,7 @@ export function calculateChildcareMaternalTime(
           "가족관계증명서 또는 주민등록등본 (최초 신청 시 1회 제출)",
           "만 9세 이상 초등학교 2학년 재학 자녀의 경우 재학증명서 추가",
         ]
-      : [
-          "임신확인서 또는 산모수첩 사본 등 임신 증빙 서류 (최초 신청 시 1회)",
-        ],
+      : ["임신확인서 또는 산모수첩 사본 등 임신 증빙 서류 (최초 신청 시 1회)"],
     offlineNeisDrafts: [
       {
         label: "표준 간결형",
@@ -719,9 +903,6 @@ export function calculateChildcareMaternalTime(
 
 /**
  * 5. 일반병가 / 공무상병가 / 공가 계산기
- * - 일반병가: 연 60일 한도, 누계 6일 초과 시 의사 진단서 필수!
- * - 공무상병가: 연 180일 한도
- * - 병가 30일 이상 계속 사용 시 토·일·공휴일 포함(역일) 산입 규칙 자동 반영
  */
 export function calculateSickOrOfficialLeave(
   input: SickOfficialInput,
@@ -736,8 +917,19 @@ export function calculateSickOrOfficialLeave(
     !isOfficialLeave && requestedDays >= settings.sickHolidayIncludeThresholdDays;
 
   const span = includeHolidaysForSick
-    ? computeCalendarDaysSpan(input.startDate, requestedDays, settings.extraHolidays)
-    : computeBusinessDaysSpan(input.startDate, requestedDays, settings.extraHolidays);
+    ? computeCalendarDaysSpan(
+        input.startDate,
+        requestedDays,
+        settings.extraHolidays,
+        undefined,
+        settings.extraHolidayLabels
+      )
+    : computeBusinessDaysSpan(
+        input.startDate,
+        requestedDays,
+        settings.extraHolidays,
+        settings.extraHolidayLabels
+      );
 
   const usedSickDays = Math.max(0, input.usedSickDaysThisYear);
   const cumulativeSickDays = isGeneralSick ? usedSickDays + requestedDays : requestedDays;
@@ -787,7 +979,11 @@ export function calculateSickOrOfficialLeave(
     {
       label: isGeneralSick ? "연간 병가 누계" : "금회 적용 일수",
       value: isGeneralSick ? `${cumulativeSickDays}일 / 60일` : `${requestedDays}일`,
-      emphasis: requiresMedicalCertificate || (annualLimit !== null && cumulativeSickDays > annualLimit) ? "danger" : "primary",
+      emphasis:
+        requiresMedicalCertificate ||
+        (annualLimit !== null && cumulativeSickDays > annualLimit)
+          ? "danger"
+          : "primary",
       hint: isGeneralSick
         ? `기사용 ${usedSickDays}일 + 금회 ${requestedDays}일`
         : isOfficialSick
@@ -893,6 +1089,475 @@ export function calculateSickOrOfficialLeave(
 }
 
 /**
+ * 6. 가족돌봄휴가 계산기 (연 10일 한도 · 자녀 1명 유급 2일 / 2명 이상·한부모·장애아동 유급 3일)
+ */
+export function calculateFamilyCareLeave(
+  input: FamilyCareInput,
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+): LeaveCalcResult {
+  const requestedDays = Math.max(1, input.requestedDays);
+  const annualMaxTotal = 10;
+  const eligibleForPaid =
+    input.careReason === "child_school_event" || input.careReason === "child_medical_care";
+
+  const annualPaidLimit =
+    input.childrenCount >= 2 || input.isSingleParentOrDisabledChild ? 3 : 2;
+  const remainingPaidBefore = eligibleForPaid
+    ? Math.max(0, annualPaidLimit - Math.max(0, input.usedPaidDaysThisYear))
+    : 0;
+  const paidApplied = Math.min(requestedDays, remainingPaidBefore);
+  const unpaidApplied = Math.max(0, requestedDays - paidApplied);
+  const totalAfter = Math.max(0, input.usedTotalDaysThisYear) + requestedDays;
+
+  const span = computeBusinessDaysSpan(
+    input.startDate,
+    requestedDays,
+    settings.extraHolidays,
+    settings.extraHolidayLabels
+  );
+
+  const reasonLabels = {
+    child_school_event: "자녀 학교 공식 행사·학부모 상담 참여",
+    child_medical_care: "자녀 병원 진료·건강검진·예방접종 동행",
+    family_care: "조부모·부모·배우자·자녀 질병/사고 돌봄",
+  };
+
+  const warnings: CalcWarning[] = [];
+  if (totalAfter > annualMaxTotal) {
+    warnings.push({
+      level: "critical",
+      title: `가족돌봄휴가 연간 한도(10일) ${totalAfter - annualMaxTotal}일 초과`,
+      detail: `올해 기사용(${input.usedTotalDaysThisYear}일) + 금회(${requestedDays}일) = ${totalAfter}일로 연간 법정 한도(10일)를 초과합니다.`,
+    });
+  }
+  if (!eligibleForPaid) {
+    warnings.push({
+      level: "info",
+      title: "일반 가족(부모·배우자 등) 돌봄 사유 — 무급 가족돌봄휴가 적용",
+      detail:
+        "국가공무원 복무규정상 유급 가족돌봄휴가(연 2~3일)는 주로 자녀의 어린이집·유치원·학교 공식 행사/상담 또는 자녀 병원 진료·돌봄 사유에 적용되며, 그 외 가족 돌봄은 무급으로 처리됩니다.",
+    });
+  } else if (unpaidApplied > 0) {
+    warnings.push({
+      level: "warning",
+      title: `금회 신청 중 유급 ${paidApplied}일 + 무급 ${unpaidApplied}일 혼합 적용`,
+      detail: `연간 유급 한도(${annualPaidLimit}일) 중 잔여 유급일(${remainingPaidBefore}일)을 초과하는 ${unpaidApplied}일은 무급 가족돌봄휴가로 처리됩니다(보수 일할 감액 유의).`,
+    });
+  }
+
+  return {
+    category: "family_care",
+    categoryLabel: "가족돌봄휴가",
+    subtypeLabel: `${reasonLabels[input.careReason]} (유급 ${paidApplied}일 / 무급 ${unpaidApplied}일)`,
+    startDate: span.effectiveStartDate,
+    endDate: span.endDate,
+    returnToWorkDate: span.returnToWorkDate,
+    appliedDays: requestedDays,
+    calendarSpanDays: span.calendarSpanDays,
+    holidayRuleMode: "excluded",
+    holidayRuleLabel: "토·일·공휴일 제외 (근무일 기준)",
+    holidaysInRange: span.holidaysInRange,
+    weekendDaysCount: span.weekendDaysCount,
+    metrics: [
+      {
+        label: "유급 / 무급 구분",
+        value: `유급 ${paidApplied}일 · 무급 ${unpaidApplied}일`,
+        emphasis: unpaidApplied > 0 ? "warning" : "primary",
+        hint: `연간 유급 한도 ${annualPaidLimit}일 (자녀 ${input.childrenCount}명)`,
+      },
+      {
+        label: "연간 총 사용 누계",
+        value: `${totalAfter}일 / 10일`,
+        emphasis: totalAfter > annualMaxTotal ? "danger" : "neutral",
+        hint: `기사용 ${input.usedTotalDaysThisYear}일 + 금회 ${requestedDays}일`,
+      },
+      {
+        label: "휴가 종료일",
+        value: formatKoreanDate(span.endDate),
+        emphasis: "neutral",
+        hint: `복귀 예정: ${formatKoreanDate(span.returnToWorkDate)}`,
+      },
+    ],
+    formulaBreakdown: [
+      `돌봄 사유: ${reasonLabels[input.careReason]}`,
+      `연간 유급 한도: ${annualPaidLimit}일 (${input.childrenCount >= 2 ? "자녀 2명 이상 +1일 가산" : input.isSingleParentOrDisabledChild ? "한부모/장애아동 가산" : "기본 2일"})`,
+      `금회 배분: 유급 ${paidApplied}일 + 무급 ${unpaidApplied}일 = 총 ${requestedDays}근무일`,
+      `적용 기간: ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)}`,
+    ],
+    warnings,
+    requiredDocuments: [
+      "가족관계증명서 또는 주민등록등본 (최초 1회 확인)",
+      input.careReason === "child_school_event"
+        ? "어린이집·유치원·학교 가정통신문, 학부모 상담 안내문 등 공식 행사 증빙"
+        : input.careReason === "child_medical_care"
+        ? "자녀 진료확인서, 예방접종증명서, 영수증 등 병원 방문 증빙"
+        : "가족 돌봄 사유 확인서류 (진료확인서 등)",
+    ],
+    offlineNeisDrafts: [
+      {
+        label: "표준 간결형",
+        text: `${reasonLabels[input.careReason]}을 위한 가족돌봄휴가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, 유급 ${paidApplied}일${unpaidApplied > 0 ? `/무급 ${unpaidApplied}일` : ""})`,
+      },
+      {
+        label: "증빙·수업조치 상세형",
+        text: `${reasonLabels[input.careReason]} 사유로 가족돌봄휴가(${requestedDays}일, 유급 ${paidApplied}일/무급 ${unpaidApplied}일)를 신청합니다. (증빙서류 첨부 및 수업 결보강 조치 완료)`,
+      },
+    ],
+    markedDays: span.markedDays,
+    anonymousScenarioSummary: `복무유형: 가족돌봄휴가(${reasonLabels[input.careReason]}, 자녀 ${input.childrenCount}명, 한부모/장애아동:${input.isSingleParentOrDisabledChild ? "예" : "아니오"}, 시작일 ${input.startDate}, 금회 ${requestedDays}일 중 유급 ${paidApplied}일/무급 ${unpaidApplied}일, 연 누계 ${totalAfter}일/10일)`,
+    paidFamilyCareDays: paidApplied,
+    unpaidFamilyCareDays: unpaidApplied,
+  };
+}
+
+/**
+ * 7. 임신검진휴가 / 난임치료시술휴가 / 유산·사산휴가 계산기
+ */
+export function calculateSpecialMaternalLeave(
+  input: SpecialMaternalInput,
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+): LeaveCalcResult {
+  if (input.subtype === "prenatal_checkup") {
+    const requestedDays = Math.max(1, input.requestedDays);
+    const used = Math.max(0, input.usedPrenatalCheckupDays);
+    const remainingAfter = 10 - used - requestedDays;
+    const span = computeBusinessDaysSpan(
+      input.startDate,
+      requestedDays,
+      settings.extraHolidays,
+      settings.extraHolidayLabels
+    );
+
+    const warnings: CalcWarning[] = [];
+    if (remainingAfter < 0) {
+      warnings.push({
+        level: "critical",
+        title: `임신검진휴가 총 한도(10일) ${Math.abs(remainingAfter)}일 초과`,
+        detail: `임신 기간 총 10일 범위에서 사용 가능하며 현재 잔여일은 ${Math.max(0, 10 - used)}일입니다.`,
+      });
+    } else {
+      warnings.push({
+        level: "info",
+        title: `임신검진휴가 신청 후 잔여 ${remainingAfter}일 (총 10일 범위)`,
+        detail: "임신 기간 중 10일 범위 내에서 자유롭게 분할(반일/시간 단위 포함) 사용 가능합니다.",
+      });
+    }
+
+    return {
+      category: "special_maternal",
+      categoryLabel: "임신검진휴가",
+      subtypeLabel: "임신 기간 총 10일 (토·공휴일 제외)",
+      startDate: span.effectiveStartDate,
+      endDate: span.endDate,
+      returnToWorkDate: span.returnToWorkDate,
+      appliedDays: requestedDays,
+      calendarSpanDays: span.calendarSpanDays,
+      holidayRuleMode: "excluded",
+      holidayRuleLabel: "토·일·공휴일 제외 (임신 중 총 10일)",
+      holidaysInRange: span.holidaysInRange,
+      weekendDaysCount: span.weekendDaysCount,
+      metrics: [
+        {
+          label: "금회 신청 일수",
+          value: `${requestedDays}일`,
+          emphasis: "primary",
+          hint: "분할 사용 가능",
+        },
+        {
+          label: "신청 후 잔여 일수",
+          value: `${remainingAfter}일 / 10일`,
+          emphasis: remainingAfter < 0 ? "danger" : "neutral",
+          hint: `기사용 ${used}일 + 금회 ${requestedDays}일`,
+        },
+        {
+          label: "휴가 종료일",
+          value: formatKoreanDate(span.endDate),
+          emphasis: "neutral",
+          hint: `복귀 예정: ${formatKoreanDate(span.returnToWorkDate)}`,
+        },
+      ],
+      formulaBreakdown: [
+        `법정 한도: 임신 기간 중 총 10일 (토·일·공휴일 제외)`,
+        `잔여 산정: 10일 - 기사용 ${used}일 - 금회 ${requestedDays}일 = ${remainingAfter}일`,
+        `적용 기간: ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)}`,
+      ],
+      warnings,
+      requiredDocuments: [
+        "임신확인서 또는 산모수첩 사본 (최초 1회)",
+        "정기 산전검진 진료확인서 또는 영수증(학교 내부 기준 확인)",
+      ],
+      offlineNeisDrafts: [
+        {
+          label: "표준 간결형",
+          text: `산전 정기검진을 위한 임신검진휴가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일 / 누계 ${used + requestedDays}일)`,
+        },
+        {
+          label: "상세 확인형",
+          text: `임신 중 정기 산전검진 수검을 위해 임신검진휴가(${requestedDays}일)를 신청합니다. (잔여 ${Math.max(0, remainingAfter)}일 / 수업 결보강 조치 완료)`,
+        },
+      ],
+      markedDays: span.markedDays,
+      anonymousScenarioSummary: `복무유형: 임신검진휴가(시작일 ${input.startDate}, 금회 ${requestedDays}일, 기사용 ${used}일, 잔여 ${remainingAfter}일)`,
+    };
+  }
+
+  if (input.subtype === "infertility") {
+    const methodRule = INFERTILITY_METHOD_RULES[input.infertilityMethod];
+    const span = computeBusinessDaysSpan(
+      input.startDate,
+      methodRule.days,
+      settings.extraHolidays,
+      settings.extraHolidayLabels
+    );
+
+    return {
+      category: "special_maternal",
+      categoryLabel: "난임치료시술휴가",
+      subtypeLabel: methodRule.label,
+      startDate: span.effectiveStartDate,
+      endDate: span.endDate,
+      returnToWorkDate: span.returnToWorkDate,
+      appliedDays: methodRule.days,
+      calendarSpanDays: span.calendarSpanDays,
+      holidayRuleMode: "excluded",
+      holidayRuleLabel: "토·일·공휴일 제외 (시술 회차별 부여)",
+      holidaysInRange: span.holidaysInRange,
+      weekendDaysCount: span.weekendDaysCount,
+      metrics: [
+        {
+          label: "법정 부여 일수",
+          value: `${methodRule.days}일`,
+          emphasis: "primary",
+          hint: methodRule.label,
+        },
+        {
+          label: "휴가 종료일",
+          value: formatKoreanDate(span.endDate),
+          emphasis: "neutral",
+          hint: `제외 휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일`,
+        },
+        {
+          label: "출근 복귀일",
+          value: formatKoreanDate(span.returnToWorkDate),
+          emphasis: "neutral",
+          hint: "난자채취·이식일 분할 가능",
+        },
+      ],
+      formulaBreakdown: [
+        `시술 유형: ${methodRule.label}`,
+        `적용 기준: ${methodRule.note}`,
+        `적용 기간: ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)}`,
+      ],
+      warnings: [
+        {
+          level: "info",
+          title: "난임치료시술휴가 개인정보(진단명) 보호 안내",
+          detail:
+            "나이스 상신 시 상세 병명 대신 '난임치료시술'로 기재하고, 난임시술 확인서는 행정실/복무담당자에게 비공개 제출하세요.",
+        },
+      ],
+      requiredDocuments: [
+        "난임치료시술 확인서 또는 시술 예정 확인서(병원 발급)",
+      ],
+      offlineNeisDrafts: [
+        {
+          label: "표준 간결형",
+          text: `난임치료시술 특별휴가 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${methodRule.days}일)`,
+        },
+        {
+          label: "증빙·수업조치 포함형",
+          text: `난임치료시술 및 회복을 위해 특별휴가(${methodRule.days}일)를 신청합니다. (시술 확인서 별도 제출 및 수업 결보강 조치 완료)`,
+        },
+      ],
+      markedDays: span.markedDays,
+      anonymousScenarioSummary: `복무유형: 난임치료시술휴가(${methodRule.label}, 시작일 ${input.startDate}, 적용 ${methodRule.days}일, 종료일 ${span.endDate})`,
+    };
+  }
+
+  // 유산·사산휴가 (역일 연속 산입)
+  const weeks = Math.max(1, Math.min(42, input.miscarriageWeeks || 10));
+  const { days, bracketLabel } = getMiscarriageDaysByWeeks(weeks);
+  const span = computeCalendarDaysSpan(
+    input.startDate,
+    days,
+    settings.extraHolidays,
+    undefined,
+    settings.extraHolidayLabels
+  );
+
+  return {
+    category: "special_maternal",
+    categoryLabel: "유산·사산휴가",
+    subtypeLabel: bracketLabel,
+    startDate: input.startDate,
+    endDate: span.endDate,
+    returnToWorkDate: span.returnToWorkDate,
+    appliedDays: days,
+    calendarSpanDays: days,
+    holidayRuleMode: "included",
+    holidayRuleLabel: "토·일·공휴일 포함 (연속 역일 계산)",
+    holidaysInRange: span.holidaysInRange,
+    weekendDaysCount: span.weekendDaysCount,
+    metrics: [
+      {
+        label: "임신 주수별 법정 일수",
+        value: `${days}일 (역일)`,
+        emphasis: "primary",
+        hint: bracketLabel,
+      },
+      {
+        label: "휴가 종료일",
+        value: formatKoreanDate(span.endDate),
+        emphasis: "neutral",
+        hint: "토·일·공휴일 모두 산입",
+      },
+      {
+        label: "출근 복귀일",
+        value: formatKoreanDate(span.returnToWorkDate),
+        emphasis: "neutral",
+        hint: "배우자 유산·사산휴가(5일) 별도 확인",
+      },
+    ],
+    formulaBreakdown: [
+      `임신 주수 구간: ${weeks}주 → ${bracketLabel}`,
+      `산입 규칙: 유산·사산일로부터 토·일·공휴일 포함 연속 역일 ${days}일`,
+      `적용 기간: ${formatKoreanDate(input.startDate)} ~ ${formatKoreanDate(span.endDate)}`,
+    ],
+    warnings: [
+      {
+        level: "info",
+        title: "배우자 유산·사산휴가(2025 개정 5일) 참고",
+        detail:
+          "2025년 개정 「국가공무원 복무규정」에 따라 배우자도 5일 범위에서 유산·사산휴가를 신청할 수 있습니다. 소속 교육청 최신 지침을 확인하세요.",
+      },
+    ],
+    requiredDocuments: [
+      "임신 주수가 기재된 의사 진단서 또는 의료기관 확인서",
+    ],
+    offlineNeisDrafts: [
+      {
+        label: "표준 간결형",
+        text: `유산·사산 특별휴가 신청 (${formatKoreanDate(input.startDate)}~${formatKoreanDate(span.endDate)}, 역일 ${days}일)`,
+      },
+      {
+        label: "상세 확인형",
+        text: `건강 회복 및 안정을 위해 유산·사산 특별휴가(${days}일)를 신청합니다. (의료기관 확인서 별도 제출 예정)`,
+      },
+    ],
+    markedDays: span.markedDays,
+    anonymousScenarioSummary: `복무유형: 유산·사산휴가(임신 ${weeks}주, ${bracketLabel}, 시작일 ${input.startDate}, 역일 ${days}일, 종료일 ${span.endDate})`,
+  };
+}
+
+/**
+ * 8. 교육공무원법 제41조 연수 (근무지 외 연수)
+ */
+export function calculateArticle41Training(
+  input: Article41TrainingInput,
+  settings: CustomRuleSettings = DEFAULT_CUSTOM_RULE_SETTINGS
+): LeaveCalcResult {
+  const requestedDays = Math.max(1, input.requestedDays);
+  const span = computeBusinessDaysSpan(
+    input.startDate,
+    requestedDays,
+    settings.extraHolidays,
+    settings.extraHolidayLabels
+  );
+
+  const typeLabels = {
+    self_research: "자기주도 교재연구·수업 준비",
+    institution_training: "연수기관·학회·직무연수 수강",
+    graduate_study: "교육대학원·학위과정 연구",
+  };
+
+  const warnings: CalcWarning[] = [];
+  if (!input.isVacationPeriod) {
+    warnings.push({
+      level: "critical",
+      title: "수업일 중 교육공무원법 제41조 연수는 원칙적으로 허가 불가",
+      detail:
+        "제41조 근무지 외 연수는 수업에 지장이 없는 방학(휴업일) 중에 학교장 승인을 받아 실시하는 것이 원칙입니다. 수업일 중에는 출장 또는 연가로 구분해 상신해야 합니다.",
+    });
+  } else {
+    warnings.push({
+      level: "info",
+      title: "방학(휴업일) 중 제41조 연수 사전 승인 요건 충족",
+      detail:
+        "연수 목적·장소·내용을 구체적으로 명시한 연수계획서를 사전 결재받아야 하며, 사적 여행 목적 사용은 복무 감사 지적 대상입니다.",
+    });
+  }
+
+  if (input.isOverseas) {
+    warnings.push({
+      level: "warning",
+      title: "국외 제41조 연수 — 공무외 국외여행(연가) 구분 철저",
+      detail:
+        "국외에서 실시하는 제41조 연수는 실제 교육·연구 목적 증빙(학회 등록증, 기관 방문 계획서 등)이 명확해야 하며, 개인 관광 일정이 포함되면 해당 일자는 연가로 분리 신청해야 합니다.",
+    });
+  }
+
+  return {
+    category: "article41_training",
+    categoryLabel: "교육공무원법 제41조 연수",
+    subtypeLabel: `${typeLabels[input.trainingType]}${input.isOverseas ? " (국외)" : " (국내)"}`,
+    startDate: span.effectiveStartDate,
+    endDate: span.endDate,
+    returnToWorkDate: span.returnToWorkDate,
+    appliedDays: requestedDays,
+    calendarSpanDays: span.calendarSpanDays,
+    holidayRuleMode: "excluded",
+    holidayRuleLabel: "방학·휴업일 평일 기준 (근무지 외 연수)",
+    holidaysInRange: span.holidaysInRange,
+    weekendDaysCount: span.weekendDaysCount,
+    metrics: [
+      {
+        label: "연수 신청 일수",
+        value: `${requestedDays}일`,
+        emphasis: input.isVacationPeriod ? "primary" : "danger",
+        hint: input.isVacationPeriod ? "방학·휴업일 적격" : "수업일 불가 경고",
+      },
+      {
+        label: "연수 종료일",
+        value: formatKoreanDate(span.endDate),
+        emphasis: "neutral",
+        hint: `복귀 예정: ${formatKoreanDate(span.returnToWorkDate)}`,
+      },
+      {
+        label: "승인·보고 요건",
+        value: input.isOverseas ? "국외 증빙 필수" : "계획서·결과보고",
+        emphasis: input.isOverseas ? "warning" : "neutral",
+        hint: "학교장 사전 승인 필수",
+      },
+    ],
+    formulaBreakdown: [
+      `법적 근거: 「교육공무원법」 제41조 (연수기관 및 근무장소 외에서의 연수)`,
+      `연수 유형: ${typeLabels[input.trainingType]} (${input.isOverseas ? "국외" : "국내"}) / 기간구분: ${input.isVacationPeriod ? "방학·휴업일" : "수업일(제한)"}`,
+      `적용 기간: ${formatKoreanDate(span.effectiveStartDate)} ~ ${formatKoreanDate(span.endDate)} (${requestedDays}평일, 주말·공휴일 ${span.holidaysInRange.length + span.weekendDaysCount}일 제외)`,
+    ],
+    warnings,
+    requiredDocuments: [
+      "제41조 연수계획서 (연수 목적, 장소, 일자별 세부 내용 명시 · 사전 결재)",
+      "연수 종료 후 결과보고서 또는 이수증 (학교·시도교육청 지침 확인)",
+      ...(input.isOverseas
+        ? ["국외 연수 관련 기관 초청장·학회 등록증·일정표 등 공적 연수 증빙"]
+        : []),
+    ],
+    offlineNeisDrafts: [
+      {
+        label: "표준 간결형",
+        text: `방학 중 ${typeLabels[input.trainingType]}을 위한 교육공무원법 제41조 근무지 외 연수 신청 (${formatKoreanDate(span.effectiveStartDate)}~${formatKoreanDate(span.endDate)}, ${requestedDays}일)`,
+      },
+      {
+        label: "계획서 첨부 상세형",
+        text: `휴업일(방학) 기간 중 교육과정 연구 및 전문성 신장(${typeLabels[input.trainingType]})을 위해 교육공무원법 제41조 연수를 신청합니다. (연수계획서 사전 첨부 및 연수 종료 후 결과 보고 예정)`,
+      },
+    ],
+    markedDays: span.markedDays,
+    anonymousScenarioSummary: `복무유형: 교육공무원법 제41조 연수(${typeLabels[input.trainingType]}, ${input.isOverseas ? "국외" : "국내"}, ${input.isVacationPeriod ? "방학중" : "수업일중"}, 시작일 ${input.startDate}, ${requestedDays}일, 종료일 ${span.endDate})`,
+  };
+}
+
+/**
  * 통합 진입점: 선택된 복무 카테고리에 따라 결정론적 계산 실행
  */
 export function runLeaveSimulation(
@@ -910,5 +1575,11 @@ export function runLeaveSimulation(
       return calculateChildcareMaternalTime(input.childcareTime, settings);
     case "sick_official":
       return calculateSickOrOfficialLeave(input.sickOfficial, settings);
+    case "family_care":
+      return calculateFamilyCareLeave(input.familyCare, settings);
+    case "special_maternal":
+      return calculateSpecialMaternalLeave(input.specialMaternal, settings);
+    case "article41_training":
+      return calculateArticle41Training(input.article41, settings);
   }
 }

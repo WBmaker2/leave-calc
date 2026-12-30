@@ -50,8 +50,8 @@
 dialog:modal {
   overscroll-behavior: contain;
   margin: auto;
-  max-height: min(88dvh, 760px);
-  max-width: min(94vw, 600px);
+  max-height: min(88dvh, 780px);
+  max-width: min(94vw, 640px);
   width: 100%;
   border: 1px solid #cbd5e1;
   border-radius: 16px;
@@ -65,4 +65,43 @@ dialog::backdrop {
   background: rgb(15 23 42 / 0.45);
   overflow: hidden;
   overscroll-behavior: contain;
+}
+
+/* A4 공문서 스타일 인쇄 / 브라우저 PDF 저장 전용 스타일 */
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 18mm 16mm 14mm 16mm;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-sheet {
+    display: block !important;
+    width: 100% !important;
+    max-width: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  section {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border-color: #cbd5e1 !important;
+  }
 }

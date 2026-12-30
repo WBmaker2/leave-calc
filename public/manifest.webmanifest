@@ -1,0 +1,19 @@
+{
+  "name": "LeaveCalc — 교원 복무 시뮬레이터 & 상신 도우미",
+  "short_name": "LeaveCalc",
+  "description": "교원 복무(연가·경조사·출산휴가·육아시간·병가·가족돌봄·41조 연수) 법정 일수 오프라인 시뮬레이터 및 나이스 상신 도우미",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f766e",
+  "lang": "ko",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -44,8 +44,9 @@ export async function runStage1ManualSearch(params: {
   manualStoreName: string;
   localResult: LeaveCalcResult;
   customQuestion?: string;
+  hasMultipleScopes?: boolean;
 }): Promise<Stage1ManualResult> {
-  const { apiKey, manualStoreName, localResult, customQuestion } = params;
+  const { apiKey, manualStoreName, localResult, customQuestion, hasMultipleScopes } = params;
   const ai = createGeminiClient(apiKey);
 
   const sanitizedQ = customQuestion ? sanitizeZeroPiiText(customQuestion).sanitized : "";
@@ -58,6 +59,11 @@ export async function runStage1ManualSearch(params: {
 - 시뮬레이션 요약: ${localResult.anonymousScenarioSummary}
 - 공휴일 적용 규칙: ${localResult.holidayRuleLabel}
 ${sanitizedQ ? `- 추가 실무 질의(익명): ${sanitizedQ}` : ""}
+${
+  hasMultipleScopes
+    ? `- 다중 문서 비교 요청: 교육부 표준 복무요령과 시도교육청/학교 내부 규정이 함께 색인되어 있습니다. 두 문서 간 기준 차이가 있거나 지역 특례가 있다면 regionalDiffNote에 명확히 비교 정리하고 각 excerpt의 sourceScope를 표기해 주세요.`
+    : ""
+}
 
 [필수 규칙]
 1. 반드시 업로드된 PDF 파일 검색 결과에 근거한 조항과 내용만 발췌할 것.
@@ -169,24 +175,35 @@ ${sanitizedQ ? `- 추가 질의: ${sanitizedQ}` : ""}
 export async function runLeaveAuditPipeline(params: {
   apiKey: string;
   manualStoreName?: string | null;
+  hasMultipleScopes?: boolean;
   localResult: LeaveCalcResult;
   customQuestion?: string;
   onProgress?: (progress: AuditPipelineProgress) => void;
 }): Promise<CombinedAiAuditResult> {
-  const { apiKey, manualStoreName, localResult, customQuestion, onProgress } = params;
+  const {
+    apiKey,
+    manualStoreName,
+    hasMultipleScopes,
+    localResult,
+    customQuestion,
+    onProgress,
+  } = params;
 
   let stage1: Stage1ManualResult;
 
   if (manualStoreName) {
     onProgress?.({
       stage: "stage1_file_search",
-      message: "Stage 1: 복무업무 처리요령 PDF에서 근거 조항·예외 규정을 검색 중...",
+      message: hasMultipleScopes
+        ? "Stage 1: 교육부 표준·시도교육청 다중 PDF에서 근거 조항과 특례 차이를 비교 검색 중..."
+        : "Stage 1: 복무업무 처리요령 PDF에서 근거 조항·예외 규정을 검색 중...",
     });
     stage1 = await runStage1ManualSearch({
       apiKey,
       manualStoreName,
       localResult,
       customQuestion,
+      hasMultipleScopes,
     });
   } else {
     stage1 = {

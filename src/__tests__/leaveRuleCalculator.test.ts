@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CUSTOM_RULE_SETTINGS } from "../constants/leaveRuleTables";
 import {
   calculateAnnualLeave,
+  calculateArticle41Training,
   calculateChildcareMaternalTime,
+  calculateFamilyCareLeave,
   calculateFamilyEventLeave,
   calculateMaternityLeave,
   calculateSickOrOfficialLeave,
+  calculateSpecialMaternalLeave,
 } from "../services/calc/leaveRuleCalculator";
 import { buildLeaveIcsContent } from "../services/export/leaveIcsExporter";
 import { sanitizeZeroPiiText } from "../services/gemini/geminiClient";
@@ -188,5 +191,93 @@ describe("leaveRuleCalculator (Layer 1 100% 로컬 결정론적 복무 계산기
     expect(pii.sanitized).not.toContain("010-1234-5678");
     expect(pii.sanitized).not.toContain("teacher@school.kr");
     expect(pii.sanitized).not.toContain("900101-1234567");
+  });
+
+  it("연가 법령상 산입 특례(육아휴직 등) 적용 시 비례 차감이 면제된다", () => {
+    const exempt = calculateAnnualLeave({
+      serviceBracketId: "over_6y",
+      leaveOfAbsenceMonths: 5,
+      exemptAbsenceApplied: true,
+      isSchoolVacation: true,
+      usedDaysThisYear: 0,
+      startDate: "2026-09-01",
+      requestedDays: 3,
+    });
+    expect(exempt.entitledAnnualDays).toBe(21);
+    expect(exempt.remainingAnnualDays).toBe(18);
+  });
+
+  it("배우자 출산휴가 분할 사용(120일 내 최대 3회) 및 120일 기한 초과 경고를 검증한다", () => {
+    const okSplit = calculateFamilyEventLeave({
+      eventCode: "spouse_birth",
+      startDate: "2026-04-06",
+      remoteExtraDays: 0,
+      spouseBirthSplitMode: true,
+      spouseBirthDeliveryDate: "2026-04-05",
+      spouseBirthSplits: [
+        { id: "s1", startDate: "2026-04-06", days: 10 },
+        { id: "s2", startDate: "2026-05-11", days: 10 },
+      ],
+    });
+    expect(okSplit.appliedDays).toBe(20);
+    expect(okSplit.warnings.some((w) => w.level === "critical")).toBe(false);
+
+    // 출산일(2026-04-05) + 120일 = 2026-08-03 초과 시 critical 경고
+    const lateSplit = calculateFamilyEventLeave({
+      eventCode: "spouse_birth",
+      startDate: "2026-04-06",
+      remoteExtraDays: 0,
+      spouseBirthSplitMode: true,
+      spouseBirthDeliveryDate: "2026-04-05",
+      spouseBirthSplits: [
+        { id: "s1", startDate: "2026-04-06", days: 10 },
+        { id: "s2", startDate: "2026-08-10", days: 10 },
+      ],
+    });
+    expect(
+      lateSplit.warnings.some(
+        (w) => w.level === "critical" && w.title.includes("120일 기한")
+      )
+    ).toBe(true);
+  });
+
+  it("가족돌봄휴가(다자녀 유급 3일 + 무급 혼합), 임신검진/난임/유산휴가, 제41조 연수를 정확히 계산한다", () => {
+    // 자녀 2명, 학교 행사 사유 4일 신청 -> 유급 3일 + 무급 1일
+    const care = calculateFamilyCareLeave({
+      startDate: "2026-05-18",
+      requestedDays: 4,
+      usedPaidDaysThisYear: 0,
+      usedTotalDaysThisYear: 0,
+      childrenCount: 2,
+      isSingleParentOrDisabledChild: false,
+      careReason: "child_school_event",
+    });
+    expect(care.paidFamilyCareDays).toBe(3);
+    expect(care.unpaidFamilyCareDays).toBe(1);
+    expect(care.warnings.some((w) => w.level === "warning")).toBe(true);
+
+    // 유산·사산휴가 임신 14주 -> 역일 10일
+    const miscarriage = calculateSpecialMaternalLeave({
+      subtype: "miscarriage",
+      startDate: "2026-06-01",
+      requestedDays: 1,
+      usedPrenatalCheckupDays: 0,
+      infertilityMethod: "ivf_fresh",
+      miscarriageWeeks: 14,
+    });
+    expect(miscarriage.appliedDays).toBe(10);
+    expect(miscarriage.holidayRuleMode).toBe("included");
+    expect(miscarriage.endDate).toBe("2026-06-10");
+
+    // 제41조 연수: 수업일 신청 시 critical 경고
+    const a41Invalid = calculateArticle41Training({
+      startDate: "2026-05-11",
+      requestedDays: 3,
+      isVacationPeriod: false,
+      trainingType: "self_research",
+      isOverseas: true,
+    });
+    expect(a41Invalid.warnings.some((w) => w.level === "critical")).toBe(true);
+    expect(a41Invalid.warnings.some((w) => w.level === "warning")).toBe(true);
   });
 });
